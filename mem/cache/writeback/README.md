@@ -244,7 +244,15 @@ The oldest entry that can proceed goes first, and the existing per-step and
 per-cycle budgets (`NumReqPerCycle`) still apply. For the first three
 windows, zero and one are FIFO. The bank output has always looked past
 blocked entries: `BankIssueWindow` zero looks at the whole queue, and a
-positive value bounds the look-ahead (one is FIFO).
+positive value bounds the look-ahead.
+
+A positive `BankIssueWindow` must be at least `BankWidth`, and so must a
+positive `BankIssueQueueCapacity`; `Initialize` rejects smaller values. The
+bank keeps up to `BankWidth - 1` evictions in flight. An eviction at the bank
+output waits for room in the write buffer, and the write buffer only drains
+once the fetched lines behind that eviction leave the bank. A fill therefore
+has to be visible, and have a slot, past the evictions. A FIFO bank output
+would deadlock.
 
 `DirAdmitWindow` only matters with tag banks. Requests of one bank keep their
 order.
@@ -274,6 +282,9 @@ of entries a stage can choose from is part of the modeled design:
 | `DirIssueQueueCapacity` | directory output | `DirectoryWidth` |
 | `BankAdmitQueueCapacity` | each bank's input | `NumReqPerCycle` |
 | `BankIssueQueueCapacity` | each bank's output | `BankWidth` |
+
+A positive `BankIssueQueueCapacity` must be at least `BankWidth`, for the
+reason given above. The other three capacities only need to be positive.
 
 The capacity bounds how many entries a window can see: a window deeper than
 its queue is allowed and sees no more entries. `BankAdmitWindow` is more than

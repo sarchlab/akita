@@ -200,7 +200,8 @@ func (s *bankStage) finishBank(trans *transactionState) {
 // finalizeTrans completes the bank visit of one transaction that has left the
 // bank pipeline, and reports whether it did. An entry whose destination has no
 // room is passed over for a younger one, within BankIssueWindow entries or
-// the whole queue when the window is zero.
+// the whole queue when the window is zero. The window is never narrower than
+// BankWidth, so the up to BankWidth-1 evictions in flight cannot hide a fill.
 func (s *bankStage) finalizeTrans() bool {
 	next := &s.cache.comp.State
 	postBuf := &next.BankPostPipelineBufs[s.bankID]

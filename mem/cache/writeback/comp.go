@@ -71,7 +71,10 @@ type Spec struct {
 
 	// BankIssueWindow is the number of entries at the front of a bank's output
 	// queue that the bank looks at to pass an entry whose destination has no
-	// room. Zero looks at the whole queue; one is FIFO.
+	// room. Zero looks at the whole queue. A positive value must be at least
+	// BankWidth: the bank keeps up to BankWidth-1 evictions in flight, and a
+	// returning fill has to be visible past them, otherwise the write buffer
+	// cannot drain.
 	BankIssueWindow int `json:"bank_issue_window"`
 
 	// DirAdmitQueueCapacity is the capacity of the directory input queue.
@@ -87,7 +90,9 @@ type Spec struct {
 	BankAdmitQueueCapacity int `json:"bank_admit_queue_capacity"`
 
 	// BankIssueQueueCapacity is the capacity of each bank's output queue.
-	// Zero uses BankWidth.
+	// Zero uses BankWidth. A positive value must be at least BankWidth, so
+	// that a returning fill has a slot past the up to BankWidth-1 evictions
+	// the bank keeps in flight.
 	BankIssueQueueCapacity int `json:"bank_issue_queue_capacity"`
 }
 

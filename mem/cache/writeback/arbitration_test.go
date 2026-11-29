@@ -6,6 +6,7 @@ import (
 
 	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/cache"
+	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	akitasim "github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
@@ -42,7 +43,7 @@ func TestArbitrationDefaultsKeepTiming(t *testing.T) {
 	const ticksBefore = 44
 
 	// BankIssueWindow stays zero: the bank output has always looked at its
-	// whole queue, and one would make it FIFO.
+	// whole queue, and a positive window must be at least BankWidth.
 	explicit := arbSpec()
 	explicit.DirAdmitWindow, explicit.DirIssueWindow, explicit.BankAdmitWindow = 1, 1, 1
 	explicit.DirAdmitQueueCapacity = explicit.NumReqPerCycle
@@ -528,37 +529,203 @@ func TestZeroLatencyStagesAdmitTheirWidth(t *testing.T) {
 	}
 }
 
+// TestBankIssueWindowBoundsTheScan fills the front of an eight-entry bank
+// output with read hits that wait for the Top port, and puts an eviction that
+// could proceed behind them.
 func TestBankIssueWindowBoundsTheScan(t *testing.T) {
 	for _, c := range []struct {
 		window    int
 		finalized bool
 	}{
 		{0, true},  // the whole queue, as before the setting existed
-		{1, false}, // FIFO: the blocked head hides the eviction
-		{2, true},
+		{4, false}, // BankWidth entries: the eviction is the fifth
+		{5, true},
+		{8, true},
 	} {
-		comp, top := newRetryCache(t)
-		comp.Spec.BankIssueWindow = c.window
-		for top.Port.CanSend() {
-			top.Port.Send(messaging.Msg{ID: comp.NewID(), Src: top.AsRemote(), Dst: "Source",
+		sim := akitasim.MakeBuilder().Build()
+		t.Cleanup(func() { require.NoError(t, sim.Terminate()) })
+
+		spec := stageTestSpec()
+		spec.BankIssueQueueCapacity = 8
+		spec.BankIssueWindow = c.window
+		comp := buildStageTestComp(sim, spec,
+			Resources{Storage: mem.NewStorage(16 * mem.KB)}, makePorts(sim, "Cache", 1))
+		top := comp.Ports.Top
+		for top.CanSend() {
+			top.Send(messaging.Msg{ID: comp.NewID(), Src: top.AsRemote(), Dst: "Source",
 				Payload: memprotocol.WriteDoneRsp{}})
 		}
+
 		s := &comp.State
-		s.Transactions = []transactionState{{Action: bankReadHit}, {Action: bankEvict}}
-		s.BankPostPipelineBufs[0].Push(0)
-		s.BankPostPipelineBufs[0].Push(1)
-		s.BankInflightTransCounts[0] = 2
+		s.Transactions = []transactionState{
+			{Action: bankReadHit}, {Action: bankReadHit}, {Action: bankReadHit},
+			{Action: bankReadHit}, {Action: bankEvict},
+		}
+		for idx := range s.Transactions {
+			s.BankPostPipelineBufs[0].Push(idx)
+		}
+		s.BankInflightTransCounts[0] = len(s.Transactions)
 		s.BankDownwardInflightTransCounts[0] = 1
 
 		got := comp.Middlewares.Pipeline.bankStages[0].finalizeTrans()
 
 		require.Equal(t, c.finalized, got, "window %d", c.window)
 		if c.finalized {
-			require.Equal(t, []int{0}, s.BankPostPipelineBufs[0].Elements())
+			require.Equal(t, []int{0, 1, 2, 3}, s.BankPostPipelineBufs[0].Elements(), "window %d", c.window)
 		} else {
-			require.Equal(t, []int{0, 1}, s.BankPostPipelineBufs[0].Elements())
+			require.Equal(t, []int{0, 1, 2, 3, 4}, s.BankPostPipelineBufs[0].Elements(), "window %d", c.window)
 		}
 	}
+}
+
+// TestBankOutputNarrowerThanBankWidthIsRejected checks the lower bound that
+// keeps the write buffer draining: a bank output window or queue that the up
+// to BankWidth-1 evictions in flight could fill is not a valid configuration.
+func TestBankOutputNarrowerThanBankWidthIsRejected(t *testing.T) {
+	for _, width := range []int{2, 4} {
+		for value := 0; value <= width+2; value++ {
+			for name, set := range map[string]func(*Spec){
+				"BankIssueWindow":        func(s *Spec) { s.BankIssueWindow = value },
+				"BankIssueQueueCapacity": func(s *Spec) { s.BankIssueQueueCapacity = value },
+			} {
+				spec := stageTestSpec()
+				spec.BankWidth = width
+				set(&spec)
+				err := validateSpec(spec)
+
+				if value == 0 || value >= width {
+					require.NoError(t, err, "%s %d with BankWidth %d", name, value, width)
+					continue
+				}
+
+				require.ErrorContains(t, err, name, "%d with BankWidth %d", value, width)
+				require.ErrorContains(t, err, "the write buffer cannot drain")
+			}
+		}
+	}
+}
+
+// TestBankOutputSettingsKeepWriteBufferDraining runs the sequence that
+// deadlocks a bank output narrower than BankWidth, with the settings that
+// validation accepts. One dirty line per set is followed by a fetch into the
+// other way of every set, and then by misses that must evict the dirty lines.
+// The single-entry write buffer holds the evictions back, so one of them waits
+// at the bank output when the fetched lines all return. Every request must
+// still be answered, and the cache must drain.
+func TestBankOutputSettingsKeepWriteBufferDraining(t *testing.T) {
+	for name, modify := range map[string]func(*Spec){
+		"default":                            func(*Spec) {},
+		"window = BankWidth":                 func(s *Spec) { s.BankIssueWindow = s.BankWidth },
+		"capacity = BankWidth":               func(s *Spec) { s.BankIssueQueueCapacity = s.BankWidth },
+		"window = BankWidth, capacity = 8":   func(s *Spec) { s.BankIssueWindow, s.BankIssueQueueCapacity = s.BankWidth, 8 },
+		"window = 8, capacity = 8":           func(s *Spec) { s.BankIssueWindow, s.BankIssueQueueCapacity = 8, 8 },
+		"window = BankWidth, admit window 4": func(s *Spec) { s.BankIssueWindow, s.BankAdmitWindow = s.BankWidth, 4 },
+	} {
+		spec := DefaultSpec()
+		spec.Bottom.Destinations = []messaging.RemotePort{"Lower"}
+		spec.NumSets, spec.NumWays, spec.NumBanks = 8, 2, 1
+		spec.NumReqPerCycle, spec.DirectoryWidth, spec.BankWidth = 2, 2, 3
+		spec.DirLatency, spec.BankLatency = 2, 1
+		spec.NumMSHREntries, spec.MaxInFlightFetches = 16, 16
+		spec.MaxInFlightEvictions, spec.WriteBufferCapacity = 1, 1
+		modify(&spec)
+
+		answered, total, drained := runEvictionBehindFills(t, spec)
+
+		require.Equal(t, total, answered, "%s: every request must be answered", name)
+		require.True(t, drained, "%s: the cache must drain", name)
+	}
+}
+
+// runEvictionBehindFills drives the workload of
+// TestBankOutputSettingsKeepWriteBufferDraining. Lower memory answers every
+// request 80 cycles later, in order, and waits when the Bottom port is full.
+// It returns the number of requests answered and sent, and whether a Drain
+// sent after the last answer was acknowledged.
+func runEvictionBehindFills(t *testing.T, spec Spec) (answered, total int, drained bool) {
+	t.Helper()
+
+	const horizon, lowerDelay = 1500, 80
+	r := newArbRig(t, spec)
+
+	// Three lines for every set.
+	lines := make([][]uint64, spec.NumSets)
+	for addr, missing := lineA, spec.NumSets; missing > 0; addr += arbLine {
+		set := cache.DirectorySetID(addr, arbLine, spec.NumSets)
+		if len(lines[set]) == 3 {
+			continue
+		}
+		if lines[set] = append(lines[set], addr); len(lines[set]) == 3 {
+			missing--
+		}
+	}
+
+	send := func(cycle uint64, write bool, addr uint64) {
+		total++
+		if write {
+			r.put(cycle, "", addr, byte(total))
+		} else {
+			r.get(cycle, "", addr)
+		}
+	}
+	for set := range spec.NumSets { // one dirty line per set
+		send(uint64(1+set), true, lines[set][0])
+	}
+	for set := range spec.NumSets { // a fetch into the other way of every set
+		send(uint64(100+set/2), false, lines[set][1])
+	}
+	for i := range 6 { // misses that must evict the dirty lines
+		send(uint64(110+i/2), i%2 == 0, lines[i][2])
+	}
+
+	type lowerRsp struct {
+		due uint64
+		msg messaging.Msg
+	}
+	var lowerQueue []lowerRsp
+	bottom := r.comp.Ports.Bottom
+	drainSent := false
+
+	step := func(cycle uint64) {
+		for {
+			if _, ok := r.top.RetrieveOutgoing(); !ok {
+				break
+			}
+			answered++
+		}
+		if _, ok := r.ctrl.RetrieveOutgoing(); ok {
+			drained = true
+		}
+		if answered == total && !drainSent {
+			drainSent = true
+			r.ctrl.Deliver(messaging.Msg{ID: r.sim.NewID(), Src: "Ctrl", Dst: r.ctrl.AsRemote(),
+				Payload: memcontrolprotocol.Req{Command: memcontrolprotocol.CmdDrain}})
+		}
+
+		for {
+			req, ok := bottom.RetrieveOutgoing()
+			if !ok {
+				break
+			}
+			var rsp any = memprotocol.WriteDoneRsp{}
+			if read, isRead := req.Payload.(memprotocol.ReadReq); isRead {
+				rsp = memprotocol.DataReadyRsp{Data: append([]byte(nil), r.lowerLine(read.Address)...)}
+			}
+			lowerQueue = append(lowerQueue, lowerRsp{due: cycle + lowerDelay, msg: messaging.Msg{
+				ID: r.sim.NewID(), Src: "Lower", Dst: bottom.AsRemote(), RspTo: req.ID, Payload: rsp}})
+		}
+		in := bottom.IncomingBuf()
+		for len(lowerQueue) > 0 && lowerQueue[0].due <= cycle && in.Size() < in.Capacity() {
+			bottom.Deliver(lowerQueue[0].msg)
+			lowerQueue = lowerQueue[1:]
+		}
+	}
+	for cycle := uint64(1); cycle < horizon; cycle++ {
+		r.at(cycle, func() { step(cycle) })
+	}
+	r.run()
+
+	return answered, total, drained
 }
 
 func TestArbitratedQueueCapacities(t *testing.T) {

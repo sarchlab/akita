@@ -478,6 +478,10 @@ cycles.
   bounds the write-back bank output scan, which looked at the whole queue
   before and still does at zero. The write-through bank windows are accepted
   but have nothing to pass.
+- A positive write-back `BankIssueWindow` or `BankIssueQueueCapacity` must be
+  at least `BankWidth`; smaller values are rejected. The bank keeps up to
+  `BankWidth - 1` evictions in flight, and a returning fill has to be visible
+  and have a slot past them, otherwise the write buffer cannot drain.
 - `DirAdmitQueueCapacity`, `DirIssueQueueCapacity`, `BankAdmitQueueCapacity`,
   and `BankIssueQueueCapacity` size the four arbitrated queues. Zero keeps the
   width-derived sizes. The capacity bounds how many entries a window can

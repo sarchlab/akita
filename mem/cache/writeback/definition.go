@@ -177,5 +177,32 @@ func validateArbitration(spec Spec) error {
 		}
 	}
 
+	if err := validateBankOutput(spec); err != nil {
+		return err
+	}
+
 	return spec.TagBanks.Validate()
+}
+
+// validateBankOutput rejects a bank output queue or window that evictions
+// alone could fill. A narrower one can deadlock the cache: an eviction that
+// waits for write-buffer room hides the fills behind it, and the write buffer
+// only drains once those fills leave the bank.
+func validateBankOutput(spec Spec) error {
+	for _, setting := range []struct {
+		name  string
+		value int
+	}{
+		{"BankIssueWindow", spec.BankIssueWindow},
+		{"BankIssueQueueCapacity", spec.BankIssueQueueCapacity},
+	} {
+		if setting.value != 0 && setting.value < spec.BankWidth {
+			return fmt.Errorf("writeback: %s must be 0 or at least BankWidth (%d): "+
+				"the bank keeps up to BankWidth-1 evictions in flight, and a returning fill "+
+				"has to be visible and have a slot past them, otherwise the write buffer cannot drain",
+				setting.name, spec.BankWidth)
+		}
+	}
+
+	return nil
 }
