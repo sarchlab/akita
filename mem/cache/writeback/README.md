@@ -69,8 +69,18 @@ type Spec struct {
 
     // Routing is read directly from Spec.
     Bottom mem.AddressMapper // destinations, interleaving, optional range/fallback
+
+    // Optional arbitration settings; zero values keep FIFO timing.
+    TagBanks cache.TagBanks // tag lookup ports per bank
+    DirAdmitWindow, DirIssueWindow   int
+    BankAdmitWindow, BankIssueWindow int
+    DirAdmitQueueCapacity, DirIssueQueueCapacity   int
+    BankAdmitQueueCapacity, BankIssueQueueCapacity int
 }
 ```
+
+See [Directory and bank arbitration](#directory-and-bank-arbitration) for the
+last group.
 
 The directory has `NumSets` sets. Its byte capacity is
 `NumSets * NumWays * (1 << Log2BlockSize)`, available as `Spec.ByteSize()`.
@@ -168,9 +178,10 @@ middlewares and freezes the topology.
 `NumReqPerCycle` controls stage dispatch. `DirectoryWidth` and `BankWidth`
 control pipeline admission width, in entries per cycle. Internal request queues
 use `NumReqPerCycle`; the directory output queue uses `DirectoryWidth`, and each
-bank output queue uses `BankWidth`. Queue sizes are calculated at initialization
-and have no public override. These sizes hold one processing batch and may
-stall under contention. Geometry and widths must be positive; pipeline latencies
+bank output queue uses `BankWidth`. Queue sizes are calculated at initialization;
+only the four arbitrated queues can be resized (see
+[Directory and bank arbitration](#directory-and-bank-arbitration)). The default
+sizes hold one processing batch and may stall under contention. Geometry and widths must be positive; pipeline latencies
 must be nonnegative, and a latency of zero bypasses that pipeline. The cache
 sleeps while transactions only travel through its pipelines and ticks again
 when one is ready; pipeline time stops while it is paused.
@@ -183,3 +194,85 @@ MSHR work queue.
 `BankWidth` must be at least two: the existing bank admission policy reserves
 an upward lane. Defaults are request width one and directory/bank width two;
 the directory output queue now holds two entries instead of one.
+
+## Directory and bank arbitration
+
+The directory and each bank take entries from an input queue and, after the
+pipeline, from an output queue. By default each of these queues is served in
+order, so an entry that cannot proceed holds back the entries behind it. The
+settings below add a modeled resource (tag lookup ports) and let a stage serve
+the oldest entry that can proceed among the first entries of a queue. Every
+zero value keeps the default timing.
+
+### Tag banks
+
+`TagBanks` models the lookup ports of the tag array. A directory lookup needs
+a port of the tag bank that holds its line's tag, and each bank starts
+`PortsPerBank` lookups per cycle. Reads and writes both take a port; a
+maintenance lookup does not. A request whose bank has no port left this cycle
+waits in the directory input queue. The lookup's own latency (`DirLatency`)
+is unchanged, and the wait is recorded once per request as a
+`<cache>.tag_port` hardware-resource milestone on its `req_in` task.
+
+```go
+spec.TagBanks = cache.TagBanks{
+    NumBanks:     4, // zero disables tag-bank contention
+    PortsPerBank: 1,
+    Mapping:      cache.TagBankMappingModulo, // or TagBankMappingBits
+    Shift:        1,                          // bank = (line >> Shift) % NumBanks
+}
+```
+
+The bank depends only on the cache-line number (`address >> Log2BlockSize`),
+so all accesses to a line use the same bank. `TagBankMappingBits` instead
+builds the bank index from the line-number bit positions in `Bits` (least
+significant index bit first) and needs `log2(NumBanks)` of them. Choose the
+mapping for the modeled device in the platform configuration.
+
+### Arbitration windows
+
+| Setting | Queue | An entry may pass |
+|---|---|---|
+| `DirAdmitWindow` | directory input | requests that wait for a tag lookup port |
+| `DirIssueWindow` | directory output | requests that wait for an earlier access to their own line |
+| `BankAdmitWindow` | bank input (from the directory) | evictions and fetches held back on their way to the write buffer |
+| `BankIssueWindow` | bank output | entries whose destination has no room |
+
+A window of N lets the stage choose among the first N entries of the queue.
+The oldest entry that can proceed goes first, and the existing per-step and
+per-cycle budgets (`NumReqPerCycle`) still apply. For the first three
+windows, zero and one are FIFO. The bank output has always looked past
+blocked entries: `BankIssueWindow` zero looks at the whole queue, and a
+positive value bounds the look-ahead (one is FIFO).
+
+`DirAdmitWindow` only matters with tag banks. Requests of one bank keep their
+order.
+
+`DirIssueWindow` passes only a line-local hazard: a read hit on a locked
+block, or a write hit on a block that is locked or still has readers. Younger
+accesses to the same line stay behind the waiting one, so a later read still
+sees an earlier write. Every other reason to wait (full MSHR, full bank
+buffer, busy victim, a line whose eviction is in flight) stalls the queue as
+before, and a maintenance lookup is served only at the head of the queue.
+
+`BankAdmitWindow` concerns the two gates on the way down to the write buffer:
+a full write buffer is not fed, and one bank lane stays reserved for up-going
+transactions. In FIFO order these gates hold back every transaction from the
+directory. With a window above one they hold back only evictions and fetches,
+and the read and write hits behind those within the window enter the bank.
+Transactions from the write buffer keep their priority.
+
+### Queue capacities
+
+The four arbitrated queues have a capacity setting each, because the number
+of entries a stage can choose from is part of the modeled design:
+
+| Setting | Queue | Zero means |
+|---|---|---|
+| `DirAdmitQueueCapacity` | directory input | `NumReqPerCycle` |
+| `DirIssueQueueCapacity` | directory output | `DirectoryWidth` |
+| `BankAdmitQueueCapacity` | each bank's input | `NumReqPerCycle` |
+| `BankIssueQueueCapacity` | each bank's output | `BankWidth` |
+
+A window deeper than its queue is allowed and has no further effect. The
+other internal queues keep their width-derived sizes.
