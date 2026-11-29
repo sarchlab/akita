@@ -30,91 +30,120 @@ func (d *directory) Tick() (madeProgress bool) {
 }
 
 // acceptIntoPipeline moves transactions from the directory buffer into the
-// directory pipeline, opening a pipeline subtask (child of the req_in) for each
-// so the directory latency is attributed rather than left as a gap between the
-// buffer task and the post-lookup milestones. The subtask is closed when the
-// transaction leaves the post-pipeline buffer.
-func (d *directory) acceptIntoPipeline() (madeProgress bool) {
+// directory pipeline, up to NumReqPerCycle per cycle and while the pipeline has
+// room.
+func (d *directory) acceptIntoPipeline() bool {
 	spec := d.cache.comp.Spec
 	next := &d.cache.comp.State
-	dirBuf := &next.DirBuf
-	dirPipeline := &next.DirPipeline
+	admitted := 0
 
-	bypass := spec.DirLatency == 0
-
-	for i := 0; i < spec.NumReqPerCycle; i++ {
-		if dirBuf.Size() == 0 ||
-			bypass && !next.DirPostBuf.CanPush() ||
-			!bypass && !dirPipeline.CanPush() {
-			break
+	cache.ScanWindow(&next.DirBuf, 1, func(_, transIdx int) cache.ScanVerdict {
+		if admitted >= spec.NumReqPerCycle || !d.pipelineHasRoom() {
+			return cache.ScanStop
 		}
 
-		transIdx, _ := dirBuf.Pop()
-		trans := &next.Transactions[transIdx]
-		trans.DirPipelineTaskID = d.cache.comp.TaskTracker().StartTask(d.cache.comp, tasks.StartInfo{
-			ParentID: trans.RecvTaskID,
-			Kind:     tasks.KindPipeline,
-			What:     d.cache.comp.Name() + ".dir_pipeline",
-		})
+		d.admit(transIdx)
+		admitted++
 
-		if bypass {
-			next.DirPostBuf.Push(transIdx)
-		} else {
-			dirPipeline.Push(transIdx)
-		}
-		madeProgress = true
-	}
+		return cache.ScanTake
+	})
 
-	return madeProgress
+	return admitted > 0
 }
 
-// processPostPipeline looks up transactions leaving the directory pipeline. The
-// pipeline traversal is marked as work on the req_in before lookup (so it is not
-// absorbed by a same-tick hardware-resource/data milestone emitted inside the
-// lookup; emitted before the not-processed break so a retry still records it and
-// the (Kind, What) dedup keeps the first), and the pipeline subtask is closed
-// once the transaction is processed.
+// pipelineHasRoom reports whether the directory pipeline, or the post-pipeline
+// buffer that a zero-latency directory enters directly, can take a transaction.
+func (d *directory) pipelineHasRoom() bool {
+	next := &d.cache.comp.State
+	if d.cache.comp.Spec.DirLatency == 0 {
+		return next.DirPostBuf.CanPush()
+	}
+
+	return next.DirPipeline.CanPush()
+}
+
+// admit starts the directory lookup of a transaction. It opens a pipeline
+// subtask (child of the req_in) so the directory latency is attributed rather
+// than left as a gap between the buffer task and the post-lookup milestones.
+// The subtask is closed when the transaction leaves the post-pipeline buffer.
+func (d *directory) admit(transIdx int) {
+	next := &d.cache.comp.State
+	trans := &next.Transactions[transIdx]
+	trans.DirPipelineTaskID = d.cache.comp.TaskTracker().StartTask(d.cache.comp, tasks.StartInfo{
+		ParentID: trans.RecvTaskID,
+		Kind:     tasks.KindPipeline,
+		What:     d.cache.comp.Name() + ".dir_pipeline",
+	})
+
+	if d.cache.comp.Spec.DirLatency == 0 {
+		next.DirPostBuf.Push(transIdx)
+	} else {
+		next.DirPipeline.Push(transIdx)
+	}
+}
+
+// processPostPipeline issues transactions that have left the directory
+// pipeline, up to NumReqPerCycle per cycle. The pipeline traversal is marked as
+// work on the req_in before lookup (so it is not absorbed by a same-tick
+// hardware-resource/data milestone emitted inside the lookup; emitted before a
+// failed attempt so a retry still records it and the (Kind, What) dedup keeps
+// the first), and the pipeline subtask is closed once the transaction is issued.
 func (d *directory) processPostPipeline() (madeProgress bool) {
 	spec := d.cache.comp.Spec
 	next := &d.cache.comp.State
-	dirPostBuf := &next.DirPostBuf
+	issued := 0
 
-	for i := 0; i < spec.NumReqPerCycle; i++ {
-		if dirPostBuf.Size() == 0 {
-			break
+	cache.ScanWindow(&next.DirPostBuf, 1, func(_, transIdx int) cache.ScanVerdict {
+		if issued >= spec.NumReqPerCycle {
+			return cache.ScanStop
 		}
 
-		transIdx, _ := dirPostBuf.Peek()
 		trans := &next.Transactions[transIdx]
-
 		d.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
 			TaskID: trans.RecvTaskID,
 			Kind:   tasks.MilestoneKindWork,
 			What:   d.cache.comp.Name() + ".dir_pipeline",
 		})
 
-		var processed bool
-		if trans.MaintenanceLookup {
-			next.Maintenance.VisitLine(&next.DirectoryState, spec.blockSize(), trans.LookupAddress, maintenance.Invalidate)
-			next.Maintenance.LookupsInFlight--
-			trans.Removed = true
-			dirPostBuf.Pop()
-			processed = true
-		} else if trans.HasRead {
-			processed = d.processRead(trans, transIdx)
-		} else {
-			processed = d.processWrite(trans, transIdx)
-		}
+		sentWrite := trans.HasWriteToBottom
+		if !d.issue(trans, transIdx) {
+			// A partial-line write miss can send its write-through and then
+			// find no room for its fetch. It stays queued for the fetch.
+			if trans.HasWriteToBottom && !sentWrite {
+				d.cache.comp.TaskTracker().EndTask(trans.DirPipelineTaskID)
+				madeProgress = true
+			}
 
-		if !processed {
-			break
+			return cache.ScanStop
 		}
 
 		d.cache.comp.TaskTracker().EndTask(trans.DirPipelineTaskID)
-		madeProgress = true
+		issued++
+
+		return cache.ScanTake
+	})
+
+	return madeProgress || issued > 0
+}
+
+// issue performs the directory lookup of a transaction and sends it on. It
+// reports whether the transaction left the directory stage.
+func (d *directory) issue(trans *transactionState, transIdx int) bool {
+	if trans.MaintenanceLookup {
+		spec := d.cache.comp.Spec
+		next := &d.cache.comp.State
+		next.Maintenance.VisitLine(&next.DirectoryState, spec.blockSize(), trans.LookupAddress, maintenance.Invalidate)
+		next.Maintenance.LookupsInFlight--
+		trans.Removed = true
+
+		return true
 	}
 
-	return madeProgress
+	if trans.HasRead {
+		return d.processRead(trans, transIdx)
+	}
+
+	return d.processWrite(trans, transIdx)
 }
 
 func (d *directory) processRead(trans *transactionState, transIdx int) bool {
@@ -164,9 +193,6 @@ func (d *directory) processMSHRHit(
 		})
 	}
 
-	dirPostBuf := &next.DirPostBuf
-	dirPostBuf.Pop()
-
 	return true
 }
 
@@ -197,8 +223,6 @@ func (d *directory) processReadHit(
 
 	bankBuf.Push(transIdx)
 
-	dirPostBuf := &next.DirPostBuf
-	dirPostBuf.Pop()
 	d.cache.comp.TaskTracker().AddTag(tasks.Tag{
 		TaskID: trans.RecvTaskID,
 		What:   "read-hit",
@@ -229,8 +253,6 @@ func (d *directory) processReadMiss(trans *transactionState, transIdx int) bool 
 		return false
 	}
 
-	dirPostBuf := &next.DirPostBuf
-	dirPostBuf.Pop()
 	d.cache.comp.TaskTracker().AddTag(tasks.Tag{
 		TaskID: trans.RecvTaskID,
 		What:   "read-miss",

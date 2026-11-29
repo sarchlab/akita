@@ -30,24 +30,25 @@ func (ds *directoryStage) Tick() (madeProgress bool) {
 	return madeProgress
 }
 
+// processTransaction issues transactions that have left the directory
+// pipeline, up to NumReqPerCycle per step.
 func (ds *directoryStage) processTransaction() bool {
-	madeProgress := false
 	spec := ds.cache.comp.Spec
 	next := &ds.cache.comp.State
+	issued := 0
 
-	for i := 0; i < spec.NumReqPerCycle; i++ {
-		if next.DirPostPipelineBuf.Size() == 0 {
-			break
+	cache.ScanWindow(&next.DirPostPipelineBuf, 1, func(_, idx int) cache.ScanVerdict {
+		if issued >= spec.NumReqPerCycle {
+			return cache.ScanStop
 		}
 
-		idx, _ := next.DirPostPipelineBuf.Peek()
 		trans := &next.Transactions[idx]
 
 		// The directory pipeline traversal is done; the transaction is now being
 		// processed. Mark that interval as work (not a blocking reason) before the
 		// EvictingList gate and before doRead/doWrite, so it is not absorbed by a
 		// same-tick MSHR/hit/bank milestone. Emitted even on the evicting
-		// early-break path so a transaction parked behind an in-flight eviction
+		// early-stop path so a transaction parked behind an in-flight eviction
 		// still gets its pipeline interval marked work. Re-emitted on retries; the
 		// (Kind, What) dedup keeps the first.
 		ds.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
@@ -56,71 +57,88 @@ func (ds *directoryStage) processTransaction() bool {
 			What:   ds.cache.comp.Name() + ".dir_pipeline",
 		})
 
-		if trans.MaintenanceLookup {
-			ds.processMaintenanceLookup(trans)
-			madeProgress = true
-			continue
-		}
-
-		addr := trans.accessReqAddress()
-		cacheLineID, _ := getCacheLineID(addr, spec.Log2BlockSize)
-
-		if _, evicting := next.EvictingList[cacheLineID]; evicting {
-			break
-		}
-
-		// A transaction that cannot proceed stays at the head with its gates
+		// A transaction that cannot proceed keeps its place with its gates
 		// unchanged, so repeating it within this step cannot succeed.
-		var processed bool
-		if trans.HasRead {
-			processed = ds.doRead(idx, trans)
-		} else {
-			processed = ds.doWrite(idx, trans)
+		if !ds.issue(idx, trans) {
+			return cache.ScanStop
 		}
 
-		if !processed {
-			break
-		}
+		issued++
 
-		madeProgress = true
-	}
+		return cache.ScanTake
+	})
 
-	return madeProgress
+	return issued > 0
 }
 
-func (ds *directoryStage) acceptNewTransaction() bool {
-	madeProgress := false
-	spec := ds.cache.comp.Spec
-	next := &ds.cache.comp.State
+// issue performs the directory lookup of a transaction and sends it on. It
+// reports whether the transaction left the directory stage.
+func (ds *directoryStage) issue(idx int, trans *transactionState) bool {
+	if trans.MaintenanceLookup {
+		ds.processMaintenanceLookup(trans)
 
-	for i := 0; i < spec.NumReqPerCycle; i++ {
-		if next.DirStageBuf.Size() == 0 {
-			break
-		}
-
-		transIdx, _ := next.DirStageBuf.Peek()
-
-		if spec.DirLatency == 0 {
-			// Bypass pipeline: put directly in post-pipeline buffer
-			if !next.DirPostPipelineBuf.CanPush() {
-				break
-			}
-			ds.startDirPipeline(transIdx)
-			next.DirPostPipelineBuf.Push(transIdx)
-			next.DirStageBuf.Pop()
-			madeProgress = true
-		} else {
-			if !next.DirPipeline.CanPush() {
-				break
-			}
-			ds.startDirPipeline(transIdx)
-			next.DirPipeline.Push(transIdx)
-			next.DirStageBuf.Pop()
-			madeProgress = true
-		}
+		return true
 	}
 
-	return madeProgress
+	spec := ds.cache.comp.Spec
+	next := &ds.cache.comp.State
+	cacheLineID, _ := getCacheLineID(trans.accessReqAddress(), spec.Log2BlockSize)
+
+	if _, evicting := next.EvictingList[cacheLineID]; evicting {
+		return false
+	}
+
+	if trans.HasRead {
+		return ds.doRead(idx, trans)
+	}
+
+	return ds.doWrite(idx, trans)
+}
+
+// acceptNewTransaction moves transactions from the directory stage buffer into
+// the directory pipeline, up to NumReqPerCycle per step and while the pipeline
+// has room.
+func (ds *directoryStage) acceptNewTransaction() bool {
+	spec := ds.cache.comp.Spec
+	next := &ds.cache.comp.State
+	admitted := 0
+
+	cache.ScanWindow(&next.DirStageBuf, 1, func(_, transIdx int) cache.ScanVerdict {
+		if admitted >= spec.NumReqPerCycle || !ds.pipelineHasRoom() {
+			return cache.ScanStop
+		}
+
+		ds.admit(transIdx)
+		admitted++
+
+		return cache.ScanTake
+	})
+
+	return admitted > 0
+}
+
+// pipelineHasRoom reports whether the directory pipeline, or the post-pipeline
+// buffer that a zero-latency directory enters directly, can take a transaction.
+func (ds *directoryStage) pipelineHasRoom() bool {
+	next := &ds.cache.comp.State
+	if ds.cache.comp.Spec.DirLatency == 0 {
+		return next.DirPostPipelineBuf.CanPush()
+	}
+
+	return next.DirPipeline.CanPush()
+}
+
+// admit starts the directory lookup of a transaction.
+func (ds *directoryStage) admit(transIdx int) {
+	next := &ds.cache.comp.State
+
+	ds.startDirPipeline(transIdx)
+
+	if ds.cache.comp.Spec.DirLatency == 0 {
+		next.DirPostPipelineBuf.Push(transIdx)
+	} else {
+		next.DirPipeline.Push(transIdx)
+	}
 }
 
 func (ds *directoryStage) Reset() {
@@ -165,7 +183,7 @@ func (ds *directoryStage) handleReadMSHRHit(
 		next.MSHRState.Entries[mshrIdx].TransactionIndices,
 		transIdx)
 
-	ds.popDirPostBuf()
+	ds.endDirPipeline(trans)
 
 	ds.cache.comp.TaskTracker().AddTag(tasks.Tag{
 		TaskID: trans.RecvTaskID,
@@ -295,7 +313,7 @@ func (ds *directoryStage) doWriteMSHRHit(
 		next.MSHRState.Entries[mshrIdx].TransactionIndices,
 		transIdx)
 
-	ds.popDirPostBuf()
+	ds.endDirPipeline(trans)
 
 	return true
 }
@@ -397,7 +415,7 @@ func (ds *directoryStage) readFromBank(
 	trans.HasBlock = true
 	trans.Action = bankReadHit
 
-	ds.popDirPostBuf()
+	ds.endDirPipeline(trans)
 	bankBuf.Push(transIdx)
 
 	return true
@@ -432,7 +450,7 @@ func (ds *directoryStage) writeToBank(
 	trans.HasBlock = true
 	trans.Action = bankWriteHit
 
-	ds.popDirPostBuf()
+	ds.endDirPipeline(trans)
 	bankBuf.Push(transIdx)
 
 	return true
@@ -471,7 +489,7 @@ func (ds *directoryStage) evict(
 	ds.updateTransForEviction(transIdx, trans, victimSetID, victimWayID, pid, cacheLineID)
 	ds.updateVictimBlockMetaData(victimSetID, victimWayID, cacheLineID, pid)
 
-	ds.popDirPostBuf()
+	ds.endDirPipeline(trans)
 	bankBuf.Push(transIdx)
 
 	if next.EvictingList == nil {
@@ -593,7 +611,7 @@ func (ds *directoryStage) fetch(
 			next.DirectoryState.Sets[setID].Blocks[wayID].Tag),
 	})
 
-	ds.popDirPostBuf()
+	ds.endDirPipeline(trans)
 
 	trans.Action = writeBufferFetch
 	trans.FetchPID = pid
@@ -663,7 +681,7 @@ func (ds *directoryStage) needEviction(victim *cache.BlockState) bool {
 // task, that covers the transaction's traversal of the directory stage (the
 // directory pipeline latency plus the wait in the post-pipeline buffer). The
 // subtask id is stored on the transaction and the task is ended in
-// popDirPostBuf when the transaction leaves the directory stage.
+// endDirPipeline when the transaction leaves the directory stage.
 func (ds *directoryStage) startDirPipeline(transIdx int) {
 	trans := &ds.cache.comp.State.Transactions[transIdx]
 
@@ -674,20 +692,12 @@ func (ds *directoryStage) startDirPipeline(transIdx int) {
 	})
 }
 
-// popDirPostBuf removes the first element from the directory post-pipeline
-// buffer and closes the directory-pipeline subtask opened in startDirPipeline.
-func (ds *directoryStage) popDirPostBuf() {
-	next := &ds.cache.comp.State
-	if next.DirPostPipelineBuf.Size() == 0 {
-		return
-	}
-
-	idx, _ := next.DirPostPipelineBuf.Peek()
-	trans := &next.Transactions[idx]
+// endDirPipeline closes the directory-pipeline subtask opened in
+// startDirPipeline. A handler calls it once it has decided to send the
+// transaction on; the transaction then leaves the post-pipeline buffer.
+func (ds *directoryStage) endDirPipeline(trans *transactionState) {
 	if trans.DirPipelinePID != 0 {
 		ds.cache.comp.TaskTracker().EndTask(trans.DirPipelinePID)
 		trans.DirPipelinePID = 0
 	}
-
-	next.DirPostPipelineBuf.Pop()
 }

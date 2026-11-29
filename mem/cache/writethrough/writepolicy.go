@@ -119,9 +119,6 @@ func (d *directory) writearoundWriteHit(
 		What:   "write-hit",
 	})
 
-	dirPostBuf := &next.DirPostBuf
-	dirPostBuf.Pop()
-
 	return true
 }
 
@@ -134,10 +131,6 @@ func (d *directory) writearoundWriteMiss(
 			TaskID: trans.RecvTaskID,
 			What:   "write-miss",
 		})
-
-		next := &d.cache.comp.State
-		dirPostBuf := &next.DirPostBuf
-		dirPostBuf.Pop()
 
 		return true
 	}
@@ -178,9 +171,6 @@ func (d *directory) writeevictWriteHit(
 		What:   "write-hit",
 	})
 
-	dirPostBuf := &next.DirPostBuf
-	dirPostBuf.Pop()
-
 	return true
 }
 
@@ -193,10 +183,6 @@ func (d *directory) writeevictWriteMiss(
 			TaskID: trans.RecvTaskID,
 			What:   "write-miss",
 		})
-
-		next := &d.cache.comp.State
-		dirPostBuf := &next.DirPostBuf
-		dirPostBuf.Pop()
 
 		return true
 	}
@@ -271,9 +257,6 @@ func (d *directory) writethroughInstallLine(
 
 	bankBuf.Push(postCoalesceIdx)
 
-	dirPostBuf := &next.DirPostBuf
-	dirPostBuf.Pop()
-
 	return true
 }
 
@@ -338,24 +321,20 @@ func (d *directory) writethroughPartialWriteMiss(
 		return false
 	}
 
-	sentThisCycle := false
-
 	if !trans.HasWriteToBottom {
 		ok := d.writeBottom(trans)
 		if !ok {
 			return false
 		}
-
-		sentThisCycle = true
 	}
 
+	// The write-through may now be sent while the fetch finds no room. The
+	// transaction then stays in the directory stage and retries the fetch.
 	ok := d.fetchFromBottom(trans, victimSetID, victimWayID, postCoalesceIdx)
 	if !ok {
-		return sentThisCycle
+		return false
 	}
 
-	dirPostBuf := &next.DirPostBuf
-	dirPostBuf.Pop()
 	d.cache.comp.TaskTracker().AddTag(tasks.Tag{
 		TaskID: trans.RecvTaskID,
 		What:   "write-miss",
