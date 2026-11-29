@@ -29,10 +29,23 @@ func (s *bankStage) Tick() (madeProgress bool) {
 
 	madeProgress = s.tickPipeline() || madeProgress
 
+	// The bank pipeline takes BankWidth transactions per cycle and then
+	// closes the bank to every input. A zero-latency bank has no pipeline to
+	// enforce that, so the entries that reach its post-pipeline buffer are
+	// counted here, whatever the capacity of that buffer.
+	postBuf := &s.cache.comp.State.BankPostPipelineBufs[s.bankID]
+	entered := 0
+
 	for i := 0; i < spec.NumReqPerCycle; i++ {
+		if spec.BankLatency == 0 && entered >= spec.BankWidth {
+			break
+		}
+
+		before := postBuf.Size()
 		if !s.pullFromBuf() {
 			break
 		}
+		entered += postBuf.Size() - before
 		madeProgress = true
 	}
 

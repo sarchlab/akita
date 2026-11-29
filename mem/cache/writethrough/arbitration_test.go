@@ -422,6 +422,39 @@ func TestTagPortWaitIsReportedOncePerBlockedRequest(t *testing.T) {
 	}
 }
 
+// TestZeroLatencyStagesAdmitTheirWidth checks that a queue capacity above the
+// stage width adds storage, not bandwidth: a zero-latency directory or bank
+// admits as many transactions per cycle as its pipeline would.
+func TestZeroLatencyStagesAdmitTheirWidth(t *testing.T) {
+	for _, latency := range []int{0, 1} {
+		spec := arbSpec(WritePolicyWriteAround)
+		spec.NumReqPerCycle = 4
+		spec.DirectoryWidth, spec.BankWidth = 1, 1
+		spec.DirLatency, spec.BankLatency = latency, latency
+		spec.DirIssueQueueCapacity, spec.BankIssueQueueCapacity = 4, 4
+
+		r := newArbRig(t, spec)
+		s := &r.comp.State
+		mw := r.comp.Middlewares.Pipeline
+		s.Transactions = make([]transactionState, 4)
+		for i := range s.Transactions {
+			s.Transactions[i] = transactionState{
+				HasRead: true, ReadAddress: lineA + uint64(i)*arbLine, BankAction: bankActionReadHit,
+			}
+			s.DirBuf.Push(i)
+			s.BankBufs[0].Push(i)
+		}
+
+		require.True(t, mw.directoryStage.acceptIntoPipeline(), "latency %d", latency)
+		require.Equal(t, 3, s.DirBuf.Size(),
+			"latency %d: a one-wide directory starts one lookup per cycle", latency)
+
+		require.True(t, mw.bankStages[0].Tick(), "latency %d", latency)
+		require.Equal(t, 3, s.BankBufs[0].Size(),
+			"latency %d: a one-wide bank takes one transaction per cycle", latency)
+	}
+}
+
 func TestArbitratedQueueCapacities(t *testing.T) {
 	capacities := func(spec Spec) [4]int {
 		c := &Comp{}

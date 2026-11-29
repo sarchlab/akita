@@ -31,7 +31,8 @@ func (s *bankStage) Tick() bool {
 
 	madeProgress = s.tickPipeline() || madeProgress
 
-	for i := 0; i < s.numReqPerCycle; i++ {
+	budget := s.extractBudget()
+	for i := 0; i < budget; i++ {
 		if !s.extractFromBuf() {
 			break
 		}
@@ -39,6 +40,19 @@ func (s *bankStage) Tick() bool {
 	}
 
 	return madeProgress
+}
+
+// extractBudget returns how many transactions may enter the bank in a cycle.
+// The bank pipeline takes BankWidth transactions per cycle. A zero-latency
+// bank has no pipeline to enforce that, so the width bounds its admission
+// here, whatever the capacity of the post-pipeline buffer.
+func (s *bankStage) extractBudget() int {
+	spec := s.cache.comp.Spec
+	if spec.BankLatency == 0 {
+		return min(s.numReqPerCycle, spec.BankWidth)
+	}
+
+	return s.numReqPerCycle
 }
 
 func (s *bankStage) tickPipeline() bool {

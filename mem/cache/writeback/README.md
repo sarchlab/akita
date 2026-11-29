@@ -275,5 +275,10 @@ of entries a stage can choose from is part of the modeled design:
 | `BankAdmitQueueCapacity` | each bank's input | `NumReqPerCycle` |
 | `BankIssueQueueCapacity` | each bank's output | `BankWidth` |
 
-A window deeper than its queue is allowed and has no further effect. The
-other internal queues keep their width-derived sizes.
+The capacity bounds how many entries a window can see: a window deeper than
+its queue is allowed and sees no more entries. `BankAdmitWindow` is more than
+a depth, though. A value above one also changes which transactions the two
+downward gates hold back, and that applies even to a one-entry queue: a read
+or write hit at the head waits behind the gates with a window of one and
+enters the bank with a window of two. The other internal queues keep their
+width-derived sizes.

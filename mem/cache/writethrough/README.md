@@ -214,5 +214,6 @@ of entries a stage can choose from is part of the modeled design:
 | `BankAdmitQueueCapacity` | each bank's input | `NumReqPerCycle` |
 | `BankIssueQueueCapacity` | each bank's output | `BankWidth` |
 
-A window deeper than its queue is allowed and has no further effect. The
-other internal queues keep their width-derived sizes.
+The capacity bounds how many entries a window can see: a window deeper than
+its queue is allowed and sees no more entries. The other internal queues keep
+their width-derived sizes.

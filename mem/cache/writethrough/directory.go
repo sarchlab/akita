@@ -39,10 +39,11 @@ func (d *directory) acceptIntoPipeline() bool {
 	spec := d.cache.comp.Spec
 	next := &d.cache.comp.State
 	cycle := d.cache.currentCycle()
+	budget := d.admitBudget()
 	admitted := 0
 
 	cache.ScanWindow(&next.DirBuf, spec.DirAdmitWindow, func(pos, transIdx int) cache.ScanVerdict {
-		if admitted >= spec.NumReqPerCycle || !d.pipelineHasRoom() {
+		if admitted >= budget || !d.pipelineHasRoom() {
 			return cache.ScanStop
 		}
 
@@ -66,6 +67,19 @@ func (d *directory) acceptIntoPipeline() bool {
 	})
 
 	return admitted > 0
+}
+
+// admitBudget returns how many transactions may start their lookup in a
+// cycle. The directory pipeline takes DirectoryWidth transactions per cycle. A
+// zero-latency directory has no pipeline to enforce that, so the width bounds
+// its admission here, whatever the capacity of the post-pipeline buffer.
+func (d *directory) admitBudget() int {
+	spec := d.cache.comp.Spec
+	if spec.DirLatency == 0 {
+		return min(spec.NumReqPerCycle, spec.DirectoryWidth)
+	}
+
+	return spec.NumReqPerCycle
 }
 
 // pipelineHasRoom reports whether the directory pipeline, or the post-pipeline
@@ -114,20 +128,20 @@ func (d *directory) admit(transIdx int) {
 // it within DirIssueWindow may pass it, except those for the same line. Any
 // other reason to wait stalls the queue.
 //
-// The pipeline traversal is marked as work on the req_in before lookup (so it
-// is not absorbed by a same-tick hardware-resource/data milestone emitted
-// inside the lookup; emitted before a failed attempt so a retry still records
-// it and the (Kind, What) dedup keeps the first), and the pipeline subtask is
-// closed once the transaction is issued.
-func (d *directory) processPostPipeline() (madeProgress bool) {
+// The pipeline traversal is marked as work on the req_in before every attempt
+// (so it is not absorbed by a same-tick hardware-resource/data milestone
+// emitted inside the lookup; emitted before a failed attempt so a retry still
+// records it and the (Kind, What) dedup keeps the first), and the pipeline
+// subtask is closed once the transaction is issued.
+func (d *directory) processPostPipeline() bool {
 	spec := d.cache.comp.Spec
 	next := &d.cache.comp.State
-	issued := 0
+	slotsUsed := 0
 
 	var blocked cache.BlockedLines
 
 	cache.ScanWindow(&next.DirPostBuf, spec.DirIssueWindow, func(pos, transIdx int) cache.ScanVerdict {
-		if issued >= spec.NumReqPerCycle {
+		if slotsUsed >= spec.NumReqPerCycle {
 			return cache.ScanStop
 		}
 
@@ -136,35 +150,49 @@ func (d *directory) processPostPipeline() (madeProgress bool) {
 			return cache.ScanStop
 		}
 
-		d.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
-			TaskID: trans.RecvTaskID,
-			Kind:   tasks.MilestoneKindWork,
-			What:   d.cache.comp.Name() + ".dir_pipeline",
-		})
+		d.markPipelineWork(trans)
 
 		if d.waitsForLine(trans, &blocked) {
 			return cache.ScanSkip
 		}
 
-		sentWrite := trans.HasWriteToBottom
-		if !d.issue(trans, transIdx) {
-			// A partial-line write miss can send its write-through and then
-			// find no room for its fetch. It stays queued for the fetch.
-			if trans.HasWriteToBottom && !sentWrite {
-				d.cache.comp.TaskTracker().EndTask(trans.DirPipelineTaskID)
-				madeProgress = true
+		outcome := d.issue(trans, transIdx)
+		if outcome == issueStarted {
+			// The write-through went out, which used this issue slot. The
+			// transaction stays queued and tries its fetch with the next
+			// slot of the cycle, if there is one.
+			d.cache.comp.TaskTracker().EndTask(trans.DirPipelineTaskID)
+			slotsUsed++
+
+			if slotsUsed >= spec.NumReqPerCycle {
+				return cache.ScanStop
 			}
 
+			d.markPipelineWork(trans)
+			outcome = d.issue(trans, transIdx)
+		}
+
+		if outcome != issueDone {
 			return cache.ScanStop
 		}
 
 		d.cache.comp.TaskTracker().EndTask(trans.DirPipelineTaskID)
-		issued++
+		slotsUsed++
 
 		return cache.ScanTake
 	})
 
-	return madeProgress || issued > 0
+	return slotsUsed > 0
+}
+
+// markPipelineWork marks the directory pipeline traversal as work on the
+// transaction's req_in.
+func (d *directory) markPipelineWork(trans *transactionState) {
+	d.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
+		TaskID: trans.RecvTaskID,
+		Kind:   tasks.MilestoneKindWork,
+		What:   d.cache.comp.Name() + ".dir_pipeline",
+	})
 }
 
 // waitsForLine reports whether a transaction must stay behind an earlier
@@ -196,9 +224,31 @@ func (d *directory) waitsForLine(trans *transactionState, blocked *cache.Blocked
 	return true
 }
 
-// issue performs the directory lookup of a transaction and sends it on. It
-// reports whether the transaction left the directory stage.
-func (d *directory) issue(trans *transactionState, transIdx int) bool {
+// issueOutcome is what an attempt to issue a transaction achieved.
+type issueOutcome int
+
+const (
+	// issueBlocked leaves the transaction queued as it was.
+	issueBlocked issueOutcome = iota
+	// issueStarted means the transaction sent its write-through but found no
+	// room for its fetch. It used an issue slot and stays queued for the fetch.
+	issueStarted
+	// issueDone means the transaction left the directory stage.
+	issueDone
+)
+
+// issuedIf is issueDone when the transaction left the directory stage, and
+// issueBlocked otherwise.
+func issuedIf(left bool) issueOutcome {
+	if left {
+		return issueDone
+	}
+
+	return issueBlocked
+}
+
+// issue performs the directory lookup of a transaction and sends it on.
+func (d *directory) issue(trans *transactionState, transIdx int) issueOutcome {
 	if trans.MaintenanceLookup {
 		spec := d.cache.comp.Spec
 		next := &d.cache.comp.State
@@ -206,11 +256,11 @@ func (d *directory) issue(trans *transactionState, transIdx int) bool {
 		next.Maintenance.LookupsInFlight--
 		trans.Removed = true
 
-		return true
+		return issueDone
 	}
 
 	if trans.HasRead {
-		return d.processRead(trans, transIdx)
+		return issuedIf(d.processRead(trans, transIdx))
 	}
 
 	return d.processWrite(trans, transIdx)
@@ -331,7 +381,7 @@ func (d *directory) processReadMiss(trans *transactionState, transIdx int) bool 
 	return true
 }
 
-func (d *directory) processWrite(trans *transactionState, transIdx int) bool {
+func (d *directory) processWrite(trans *transactionState, transIdx int) issueOutcome {
 	addr := trans.WriteAddress
 	pid := trans.WritePID
 	spec := d.cache.comp.Spec
@@ -352,17 +402,17 @@ func (d *directory) processWrite(trans *transactionState, transIdx int) bool {
 			trans.WaitForMSHRFill = true
 			trans.MSHRFillFetcherIdx = entry.TransactionIndices[0]
 
-			return d.processMSHRHit(trans, entryIdx, transIdx)
+			return issuedIf(d.processMSHRHit(trans, entryIdx, transIdx))
 		}
 
-		return false
+		return issueBlocked
 	}
 
 	setID, wayID, found := cache.DirectoryLookup(
 		&next.DirectoryState, spec.NumSets, int(blockSize),
 		pid, cacheLineID)
 	if found && next.DirectoryState.Sets[setID].Blocks[wayID].IsValid {
-		return d.handleWriteHit(trans, setID, wayID, transIdx)
+		return issuedIf(d.handleWriteHit(trans, setID, wayID, transIdx))
 	}
 
 	return d.handleWriteMiss(trans, transIdx)

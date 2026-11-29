@@ -65,8 +65,17 @@ func (ds *directoryStage) processTransaction() bool {
 			What:   ds.cache.comp.Name() + ".dir_pipeline",
 		})
 
-		if ds.waitsForLine(trans, &blocked) {
-			return cache.ScanSkip
+		if !trans.MaintenanceLookup {
+			// An in-flight eviction of the line stalls the queue before any
+			// bypass is considered. EvictingList is keyed by address alone,
+			// so it also covers a line that another address space holds.
+			if ds.evicting(trans) {
+				return cache.ScanStop
+			}
+
+			if ds.waitsForLine(trans, &blocked) {
+				return cache.ScanSkip
+			}
 		}
 
 		// A transaction that cannot proceed keeps its place with its gates
@@ -90,7 +99,7 @@ func (ds *directoryStage) processTransaction() bool {
 // check is skipped.
 func (ds *directoryStage) waitsForLine(trans *transactionState, blocked *cache.BlockedLines) bool {
 	spec := ds.cache.comp.Spec
-	if spec.DirIssueWindow <= 1 || trans.MaintenanceLookup {
+	if spec.DirIssueWindow <= 1 {
 		return false
 	}
 
@@ -112,6 +121,16 @@ func (ds *directoryStage) waitsForLine(trans *transactionState, blocked *cache.B
 	return true
 }
 
+// evicting reports whether the line that an access targets is still being
+// evicted to lower memory.
+func (ds *directoryStage) evicting(trans *transactionState) bool {
+	next := &ds.cache.comp.State
+	cacheLineID, _ := getCacheLineID(trans.accessReqAddress(), ds.cache.comp.Spec.Log2BlockSize)
+	_, evicting := next.EvictingList[cacheLineID]
+
+	return evicting
+}
+
 // issue performs the directory lookup of a transaction and sends it on. It
 // reports whether the transaction left the directory stage.
 func (ds *directoryStage) issue(idx int, trans *transactionState) bool {
@@ -119,14 +138,6 @@ func (ds *directoryStage) issue(idx int, trans *transactionState) bool {
 		ds.processMaintenanceLookup(trans)
 
 		return true
-	}
-
-	spec := ds.cache.comp.Spec
-	next := &ds.cache.comp.State
-	cacheLineID, _ := getCacheLineID(trans.accessReqAddress(), spec.Log2BlockSize)
-
-	if _, evicting := next.EvictingList[cacheLineID]; evicting {
-		return false
 	}
 
 	if trans.HasRead {
@@ -146,10 +157,11 @@ func (ds *directoryStage) acceptNewTransaction() bool {
 	spec := ds.cache.comp.Spec
 	next := &ds.cache.comp.State
 	cycle := ds.cache.currentCycle()
+	budget := ds.admitBudget()
 	admitted := 0
 
 	cache.ScanWindow(&next.DirStageBuf, spec.DirAdmitWindow, func(pos, transIdx int) cache.ScanVerdict {
-		if admitted >= spec.NumReqPerCycle || !ds.pipelineHasRoom() {
+		if admitted >= budget || !ds.pipelineHasRoom() {
 			return cache.ScanStop
 		}
 
@@ -173,6 +185,19 @@ func (ds *directoryStage) acceptNewTransaction() bool {
 	})
 
 	return admitted > 0
+}
+
+// admitBudget returns how many transactions may start their lookup in a
+// step. The directory pipeline takes DirectoryWidth transactions per step. A
+// zero-latency directory has no pipeline to enforce that, so the width bounds
+// its admission here, whatever the capacity of the post-pipeline buffer.
+func (ds *directoryStage) admitBudget() int {
+	spec := ds.cache.comp.Spec
+	if spec.DirLatency == 0 {
+		return min(spec.NumReqPerCycle, spec.DirectoryWidth)
+	}
+
+	return spec.NumReqPerCycle
 }
 
 // pipelineHasRoom reports whether the directory pipeline, or the post-pipeline

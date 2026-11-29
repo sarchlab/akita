@@ -425,6 +425,109 @@ func TestBankAdmitWindowHoldsFetchesWithEvictions(t *testing.T) {
 		"only the write hit passes; the fetch and the eviction wait for the write buffer")
 }
 
+// TestBankAdmitWindowChangesGatesWithOneEntryQueue shows that BankAdmitWindow
+// is more than a depth: above one it stops the downward gates from holding
+// read and write hits, even when the queue holds a single entry.
+func TestBankAdmitWindowChangesGatesWithOneEntryQueue(t *testing.T) {
+	for window, pulled := range map[int]bool{0: false, 1: false, 2: true} {
+		sim := akitasim.MakeBuilder().Build()
+		t.Cleanup(func() { require.NoError(t, sim.Terminate()) })
+
+		spec := stageTestSpec()
+		spec.BankAdmitQueueCapacity = 1
+		spec.BankAdmitWindow = window
+		comp := buildStageTestComp(sim, spec,
+			Resources{Storage: mem.NewStorage(16 * mem.KB)}, makePorts(sim, "Cache", 1))
+		s := &comp.State
+		bank := comp.Middlewares.Pipeline.bankStages[0]
+		require.Equal(t, 1, s.DirToBankBufs[0].Capacity())
+		holdDownwardLane(s, bank)
+		s.Transactions = []transactionState{{Action: bankReadHit}}
+		s.DirToBankBufs[0].Push(0)
+
+		require.Equal(t, pulled, bank.pullFromBuf(), "window %d", window)
+	}
+}
+
+// TestIssueWindowStallsOnEvictionAcrossAddressSpaces covers a line that one
+// address space is still evicting while another holds it with a reader. The
+// eviction stalls the queue, as it does in FIFO order, even though the write
+// also has a line hazard that a window could otherwise pass.
+func TestIssueWindowStallsOnEvictionAcrossAddressSpaces(t *testing.T) {
+	const reader, lineSize = 2, 64
+
+	for _, c := range []struct {
+		name     string
+		evicting bool
+		issued   bool
+		waiting  []int
+	}{
+		{"line being evicted by another address space", true, false, []int{0, 1}},
+		{"line hazard only", false, true, []int{0}},
+	} {
+		comp, _ := newRetryCache(t)
+		comp.Spec.DirIssueWindow = 4
+		s := &comp.State
+		spec := comp.Spec
+
+		for way, line := range []uint64{lineA, lineB} {
+			setID := cache.DirectorySetID(line, lineSize, spec.NumSets)
+			block := &s.DirectoryState.Sets[setID].Blocks[way]
+			block.IsValid, block.Tag, block.PID = true, line, reader
+		}
+		setA := cache.DirectorySetID(lineA, lineSize, spec.NumSets)
+		s.DirectoryState.Sets[setA].Blocks[0].ReadCount = 1
+		if c.evicting {
+			s.EvictingList[lineA] = true
+		}
+
+		s.Transactions = []transactionState{
+			{HasWrite: true, WriteAddress: lineA, WritePID: reader, WriteData: make([]byte, lineSize)},
+			{HasRead: true, ReadAddress: lineB, ReadPID: reader, ReadAccessByteSize: lineSize},
+		}
+		s.DirPostPipelineBuf.Push(0)
+		s.DirPostPipelineBuf.Push(1)
+
+		got := comp.Middlewares.Pipeline.dirStage.processTransaction()
+
+		require.Equal(t, c.issued, got, c.name)
+		require.Equal(t, c.waiting, s.DirPostPipelineBuf.Elements(), c.name)
+	}
+}
+
+// TestZeroLatencyStagesAdmitTheirWidth checks that a queue capacity above the
+// stage width adds storage, not bandwidth: a zero-latency directory or bank
+// admits as many transactions per step or cycle as its pipeline would.
+func TestZeroLatencyStagesAdmitTheirWidth(t *testing.T) {
+	for _, latency := range []int{0, 1} {
+		spec := arbSpec()
+		spec.NumReqPerCycle = 4
+		spec.DirectoryWidth, spec.BankWidth = 1, 2
+		spec.DirLatency, spec.BankLatency = latency, latency
+		spec.DirIssueQueueCapacity, spec.BankIssueQueueCapacity = 4, 8
+
+		r := newArbRig(t, spec)
+		s := &r.comp.State
+		mw := r.comp.Middlewares.Pipeline
+		s.Transactions = make([]transactionState, 4)
+		for i := range s.Transactions {
+			s.Transactions[i] = transactionState{
+				HasRead: true, ReadAddress: lineA + uint64(i)*arbLine, Action: bankReadHit,
+			}
+			s.DirStageBuf.Push(i)
+			s.DirToBankBufs[0].Push(i)
+		}
+
+		require.True(t, mw.dirStage.acceptNewTransaction(), "latency %d", latency)
+		require.Equal(t, 3, s.DirStageBuf.Size(),
+			"latency %d: a one-wide directory starts one lookup per step", latency)
+
+		require.True(t, mw.bankStages[0].Tick(), "latency %d", latency)
+		require.Equal(t, 2, s.DirToBankBufs[0].Size(),
+			"latency %d: a two-wide bank takes two transactions per cycle", latency)
+	}
+}
+
 func TestBankIssueWindowBoundsTheScan(t *testing.T) {
 	for _, c := range []struct {
 		window    int

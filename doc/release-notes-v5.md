@@ -480,7 +480,10 @@ cycles.
   but have nothing to pass.
 - `DirAdmitQueueCapacity`, `DirIssueQueueCapacity`, `BankAdmitQueueCapacity`,
   and `BankIssueQueueCapacity` size the four arbitrated queues. Zero keeps the
-  width-derived sizes. A window deeper than its queue has no further effect.
+  width-derived sizes. The capacity bounds how many entries a window can
+  see, so a window deeper than its queue sees no more entries. A write-back
+  `BankAdmitWindow` above one also changes which transactions the two
+  downward gates hold back, and that applies even to a one-entry queue.
   These four are the exception to the earlier rule that internal queue
   capacities are not configuration fields; the other internal queues stay
   derived.
