@@ -31,6 +31,10 @@ type Port struct {
 
 	incomingBuf queueing.Buffer[bufferEntry]
 	outgoingBuf queueing.Buffer[bufferEntry]
+
+	// Filled under lock on the first traced message in each direction.
+	incomingTaskLocation string
+	outgoingTaskLocation string
 }
 
 // AsRemote returns the remote port name.

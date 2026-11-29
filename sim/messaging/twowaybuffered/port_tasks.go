@@ -44,9 +44,12 @@ func (p *Port) startBufferTask(msg messaging.Msg, incoming bool) bufferEntry {
 	if !tracker.TracksPortBuffer(p, msg, incoming) {
 		return entry
 	}
-	kind, direction := tasks.KindOutgoingBuffer, ".outgoing"
+	kind, suffix, location := tasks.KindOutgoingBuffer, ".outgoing", &p.outgoingTaskLocation
 	if incoming {
-		kind, direction = tasks.KindIncomingBuffer, ".incoming"
+		kind, suffix, location = tasks.KindIncomingBuffer, ".incoming", &p.incomingTaskLocation
+	}
+	if *location == "" {
+		*location = p.name + suffix
 	}
 	what := "metadata"
 	if typ := reflect.TypeOf(msg.Payload); typ != nil {
@@ -56,7 +59,7 @@ func (p *Port) startBufferTask(msg messaging.Msg, incoming bool) bufferEntry {
 		}
 	}
 	entry.TaskID = tracker.StartTask(p, tasks.StartInfo{MsgID: msg.ID, Kind: kind,
-		What: what, Location: p.name + direction, Detail: msg})
+		What: what, Location: *location, Detail: msg})
 	if entry.TaskID != 0 {
 		entry.LastMilestoneTime = tracker.CurrentTime()
 	}
