@@ -55,7 +55,9 @@ func (s *bankStage) extractFromBuf() bool {
 	next := &s.cache.comp.State
 	extracted := false
 
-	cache.ScanWindow(&next.BankBufs[s.bankID], 1, func(_, transIdx int) cache.ScanVerdict {
+	window := s.cache.comp.Spec.BankAdmitWindow
+
+	cache.ScanWindow(&next.BankBufs[s.bankID], window, func(_, transIdx int) cache.ScanVerdict {
 		if extracted || !s.pipelineHasRoom() {
 			return cache.ScanStop
 		}
@@ -108,7 +110,9 @@ func (s *bankStage) finalizeTrans() bool {
 	next := &s.cache.comp.State
 	finalized := false
 
-	cache.ScanWindow(&next.BankPostBufs[s.bankID], 1, func(_, transIdx int) cache.ScanVerdict {
+	window := s.cache.comp.Spec.BankIssueWindow
+
+	cache.ScanWindow(&next.BankPostBufs[s.bankID], window, func(_, transIdx int) cache.ScanVerdict {
 		if finalized {
 			return cache.ScanStop
 		}

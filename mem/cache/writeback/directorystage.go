@@ -31,18 +31,26 @@ func (ds *directoryStage) Tick() (madeProgress bool) {
 }
 
 // processTransaction issues transactions that have left the directory
-// pipeline, up to NumReqPerCycle per step.
+// pipeline, up to NumReqPerCycle per step. A transaction that waits for an
+// earlier access to its own cache line keeps its place; the transactions behind
+// it within DirIssueWindow may pass it, except those for the same line. Any
+// other reason to wait stalls the queue.
 func (ds *directoryStage) processTransaction() bool {
 	spec := ds.cache.comp.Spec
 	next := &ds.cache.comp.State
 	issued := 0
 
-	cache.ScanWindow(&next.DirPostPipelineBuf, 1, func(_, idx int) cache.ScanVerdict {
+	var blocked cache.BlockedLines
+
+	cache.ScanWindow(&next.DirPostPipelineBuf, spec.DirIssueWindow, func(pos, idx int) cache.ScanVerdict {
 		if issued >= spec.NumReqPerCycle {
 			return cache.ScanStop
 		}
 
 		trans := &next.Transactions[idx]
+		if trans.MaintenanceLookup && pos != 0 {
+			return cache.ScanStop
+		}
 
 		// The directory pipeline traversal is done; the transaction is now being
 		// processed. Mark that interval as work (not a blocking reason) before the
@@ -57,6 +65,10 @@ func (ds *directoryStage) processTransaction() bool {
 			What:   ds.cache.comp.Name() + ".dir_pipeline",
 		})
 
+		if ds.waitsForLine(trans, &blocked) {
+			return cache.ScanSkip
+		}
+
 		// A transaction that cannot proceed keeps its place with its gates
 		// unchanged, so repeating it within this step cannot succeed.
 		if !ds.issue(idx, trans) {
@@ -69,6 +81,35 @@ func (ds *directoryStage) processTransaction() bool {
 	})
 
 	return issued > 0
+}
+
+// waitsForLine reports whether a transaction must stay behind an earlier
+// access to its cache line: one that this scan has passed over, or one that
+// holds the line's block. It lists the line of a transaction that waits. With
+// a FIFO window the handlers find the same hazard and stall the queue, so the
+// check is skipped.
+func (ds *directoryStage) waitsForLine(trans *transactionState, blocked *cache.BlockedLines) bool {
+	spec := ds.cache.comp.Spec
+	if spec.DirIssueWindow <= 1 || trans.MaintenanceLookup {
+		return false
+	}
+
+	next := &ds.cache.comp.State
+	addr, pid := ds.transAddrPID(trans)
+	line, _ := getCacheLineID(addr, spec.Log2BlockSize)
+
+	if blocked.Has(pid, line) {
+		return true
+	}
+
+	if !cache.LineHazard(&next.DirectoryState, &next.MSHRState,
+		spec.NumSets, 1<<spec.Log2BlockSize, pid, line, trans.HasWrite) {
+		return false
+	}
+
+	blocked.Add(pid, line)
+
+	return true
 }
 
 // issue performs the directory lookup of a transaction and sends it on. It
@@ -97,15 +138,32 @@ func (ds *directoryStage) issue(idx int, trans *transactionState) bool {
 
 // acceptNewTransaction moves transactions from the directory stage buffer into
 // the directory pipeline, up to NumReqPerCycle per step and while the pipeline
-// has room.
+// has room. A transaction whose tag bank has no lookup port left this cycle
+// waits in the buffer; the transactions behind it within DirAdmitWindow may
+// pass it. Transactions of one bank keep their order, because a bank that
+// turns one away has no port for a younger one either.
 func (ds *directoryStage) acceptNewTransaction() bool {
 	spec := ds.cache.comp.Spec
 	next := &ds.cache.comp.State
+	cycle := ds.cache.currentCycle()
 	admitted := 0
 
-	cache.ScanWindow(&next.DirStageBuf, 1, func(_, transIdx int) cache.ScanVerdict {
+	cache.ScanWindow(&next.DirStageBuf, spec.DirAdmitWindow, func(pos, transIdx int) cache.ScanVerdict {
 		if admitted >= spec.NumReqPerCycle || !ds.pipelineHasRoom() {
 			return cache.ScanStop
+		}
+
+		trans := &next.Transactions[transIdx]
+		if trans.MaintenanceLookup {
+			// A maintenance lookup takes no tag port and keeps its place in
+			// the queue: it neither passes nor is passed.
+			if pos != 0 {
+				return cache.ScanStop
+			}
+		} else if !next.TagPorts.Acquire(spec.TagBanks, cycle, trans.accessReqAddress()>>spec.Log2BlockSize) {
+			trans.TagPortWaited = true
+
+			return cache.ScanSkip
 		}
 
 		ds.admit(transIdx)
@@ -684,6 +742,14 @@ func (ds *directoryStage) needEviction(victim *cache.BlockState) bool {
 // endDirPipeline when the transaction leaves the directory stage.
 func (ds *directoryStage) startDirPipeline(transIdx int) {
 	trans := &ds.cache.comp.State.Transactions[transIdx]
+
+	if trans.TagPortWaited {
+		ds.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
+			TaskID: trans.RecvTaskID,
+			Kind:   tasks.MilestoneKindHardwareResource,
+			What:   ds.cache.comp.Name() + ".tag_port",
+		})
+	}
 
 	trans.DirPipelinePID = ds.cache.comp.TaskTracker().StartTask(ds.cache.comp, tasks.StartInfo{
 		ParentID: trans.RecvTaskID,

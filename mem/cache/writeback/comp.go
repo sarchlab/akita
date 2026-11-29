@@ -46,6 +46,34 @@ type Spec struct {
 	// cycle of their pipeline width; other stage queues use NumReqPerCycle.
 	DirectoryWidth int `json:"directory_width"`
 	BankWidth      int `json:"bank_width"`
+
+	// TagBanks limits the tag lookups that start per cycle, per tag bank. The
+	// zero value disables it.
+	TagBanks cache.TagBanks `json:"tag_banks"`
+
+	// Arbitration windows. A stage serves the oldest entry of a queue that can
+	// proceed among the first Window entries.
+	//
+	// DirAdmitWindow lets a request pass older requests that wait for a tag
+	// lookup port. DirIssueWindow lets a request pass older requests that wait
+	// for an earlier access to their own cache line. BankAdmitWindow lets a
+	// read or write hit pass evictions and fetches that the write buffer or
+	// the reserved up-going lane holds back. For these three, zero and one are
+	// FIFO. BankIssueWindow bounds how far a bank looks past an entry whose
+	// destination has no room; zero looks at the whole bank output queue.
+	DirAdmitWindow  int `json:"dir_admit_window"`
+	DirIssueWindow  int `json:"dir_issue_window"`
+	BankAdmitWindow int `json:"bank_admit_window"`
+	BankIssueWindow int `json:"bank_issue_window"`
+
+	// Capacities of the arbitrated queues: the directory input and output
+	// queues, and each bank's directory-side input queue and output queue.
+	// Zero keeps the size derived from the widths (NumReqPerCycle for the
+	// input queues, DirectoryWidth and BankWidth for the output queues).
+	DirAdmitQueueCapacity  int `json:"dir_admit_queue_capacity"`
+	DirIssueQueueCapacity  int `json:"dir_issue_queue_capacity"`
+	BankAdmitQueueCapacity int `json:"bank_admit_queue_capacity"`
+	BankIssueQueueCapacity int `json:"bank_issue_queue_capacity"`
 }
 
 // ByteSize reports the capacity implied by the configured geometry.
@@ -109,6 +137,8 @@ type state struct {
 	DirPostPipelineBuf queueing.Buffer[int]       `json:"dir_post_pipeline_buf"`
 	// DirStep is the directory pipeline's clock, in directory steps.
 	DirStep uint64 `json:"dir_step"`
+	// TagPorts counts the tag lookups started in the current cycle.
+	TagPorts cache.TagPortState `json:"tag_ports"`
 
 	// Bank pipeline + post-buf + counters
 	BankPipelines                   []queueing.FastPipeline[int] `json:"bank_pipelines"`
@@ -243,6 +273,17 @@ const (
 	writeBufferFlush
 )
 
+// goesDown reports whether a bank input with this action heads for the write
+// buffer (an eviction or a fetch) instead of answering the request.
+func (a action) goesDown() bool {
+	switch a {
+	case bankEvict, bankEvictAndWrite, bankEvictAndFetch, writeBufferFetch:
+		return true
+	default:
+		return false
+	}
+}
+
 // transactionState is the canonical runtime transaction type.
 // All fields are flat and directly JSON-serializable.
 type transactionState struct {
@@ -311,6 +352,10 @@ type transactionState struct {
 	// directory post-pipeline buffer, so the retrieve->directory latency gap is
 	// attributed to a pipeline subtask.
 	DirPipelinePID uint64 `json:"dir_pipeline_pid"`
+
+	// TagPortWaited records that the transaction has waited for a tag lookup
+	// port, so that the wait is reported once when its lookup starts.
+	TagPortWaited bool `json:"tag_port_waited"`
 
 	// BankPID is the tracing task ID of the bank (data-array) pipeline subtask
 	// (a child of the request's req_in). It is set when the transaction is

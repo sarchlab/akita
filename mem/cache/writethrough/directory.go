@@ -31,15 +31,32 @@ func (d *directory) Tick() (madeProgress bool) {
 
 // acceptIntoPipeline moves transactions from the directory buffer into the
 // directory pipeline, up to NumReqPerCycle per cycle and while the pipeline has
-// room.
+// room. A transaction whose tag bank has no lookup port left this cycle waits
+// in the buffer; the transactions behind it within DirAdmitWindow may pass it.
+// Transactions of one bank keep their order, because a bank that turns one
+// away has no port for a younger one either.
 func (d *directory) acceptIntoPipeline() bool {
 	spec := d.cache.comp.Spec
 	next := &d.cache.comp.State
+	cycle := d.cache.currentCycle()
 	admitted := 0
 
-	cache.ScanWindow(&next.DirBuf, 1, func(_, transIdx int) cache.ScanVerdict {
+	cache.ScanWindow(&next.DirBuf, spec.DirAdmitWindow, func(pos, transIdx int) cache.ScanVerdict {
 		if admitted >= spec.NumReqPerCycle || !d.pipelineHasRoom() {
 			return cache.ScanStop
+		}
+
+		trans := &next.Transactions[transIdx]
+		if trans.MaintenanceLookup {
+			// A maintenance lookup takes no tag port and keeps its place in
+			// the queue: it neither passes nor is passed.
+			if pos != 0 {
+				return cache.ScanStop
+			}
+		} else if !next.TagPorts.Acquire(spec.TagBanks, cycle, trans.Address()>>spec.Log2BlockSize) {
+			trans.TagPortWaited = true
+
+			return cache.ScanSkip
 		}
 
 		d.admit(transIdx)
@@ -69,6 +86,15 @@ func (d *directory) pipelineHasRoom() bool {
 func (d *directory) admit(transIdx int) {
 	next := &d.cache.comp.State
 	trans := &next.Transactions[transIdx]
+
+	if trans.TagPortWaited {
+		d.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
+			TaskID: trans.RecvTaskID,
+			Kind:   tasks.MilestoneKindHardwareResource,
+			What:   d.cache.comp.Name() + ".tag_port",
+		})
+	}
+
 	trans.DirPipelineTaskID = d.cache.comp.TaskTracker().StartTask(d.cache.comp, tasks.StartInfo{
 		ParentID: trans.RecvTaskID,
 		Kind:     tasks.KindPipeline,
@@ -83,27 +109,42 @@ func (d *directory) admit(transIdx int) {
 }
 
 // processPostPipeline issues transactions that have left the directory
-// pipeline, up to NumReqPerCycle per cycle. The pipeline traversal is marked as
-// work on the req_in before lookup (so it is not absorbed by a same-tick
-// hardware-resource/data milestone emitted inside the lookup; emitted before a
-// failed attempt so a retry still records it and the (Kind, What) dedup keeps
-// the first), and the pipeline subtask is closed once the transaction is issued.
+// pipeline, up to NumReqPerCycle per cycle. A transaction that waits for an
+// earlier access to its own cache line keeps its place; the transactions behind
+// it within DirIssueWindow may pass it, except those for the same line. Any
+// other reason to wait stalls the queue.
+//
+// The pipeline traversal is marked as work on the req_in before lookup (so it
+// is not absorbed by a same-tick hardware-resource/data milestone emitted
+// inside the lookup; emitted before a failed attempt so a retry still records
+// it and the (Kind, What) dedup keeps the first), and the pipeline subtask is
+// closed once the transaction is issued.
 func (d *directory) processPostPipeline() (madeProgress bool) {
 	spec := d.cache.comp.Spec
 	next := &d.cache.comp.State
 	issued := 0
 
-	cache.ScanWindow(&next.DirPostBuf, 1, func(_, transIdx int) cache.ScanVerdict {
+	var blocked cache.BlockedLines
+
+	cache.ScanWindow(&next.DirPostBuf, spec.DirIssueWindow, func(pos, transIdx int) cache.ScanVerdict {
 		if issued >= spec.NumReqPerCycle {
 			return cache.ScanStop
 		}
 
 		trans := &next.Transactions[transIdx]
+		if trans.MaintenanceLookup && pos != 0 {
+			return cache.ScanStop
+		}
+
 		d.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
 			TaskID: trans.RecvTaskID,
 			Kind:   tasks.MilestoneKindWork,
 			What:   d.cache.comp.Name() + ".dir_pipeline",
 		})
+
+		if d.waitsForLine(trans, &blocked) {
+			return cache.ScanSkip
+		}
 
 		sentWrite := trans.HasWriteToBottom
 		if !d.issue(trans, transIdx) {
@@ -124,6 +165,35 @@ func (d *directory) processPostPipeline() (madeProgress bool) {
 	})
 
 	return madeProgress || issued > 0
+}
+
+// waitsForLine reports whether a transaction must stay behind an earlier
+// access to its cache line: one that this scan has passed over, or one that
+// holds the line's block. It lists the line of a transaction that waits. With
+// a FIFO window the handlers find the same hazard and stall the queue, so the
+// check is skipped.
+func (d *directory) waitsForLine(trans *transactionState, blocked *cache.BlockedLines) bool {
+	spec := d.cache.comp.Spec
+	if spec.DirIssueWindow <= 1 || trans.MaintenanceLookup {
+		return false
+	}
+
+	next := &d.cache.comp.State
+	blockSize := uint64(spec.blockSize())
+	pid, line := trans.PID(), trans.Address()/blockSize*blockSize
+
+	if blocked.Has(pid, line) {
+		return true
+	}
+
+	if !cache.LineHazard(&next.DirectoryState, &next.MSHRState,
+		spec.NumSets, spec.blockSize(), pid, line, trans.HasWrite) {
+		return false
+	}
+
+	blocked.Add(pid, line)
+
+	return true
 }
 
 // issue performs the directory lookup of a transaction and sends it on. It

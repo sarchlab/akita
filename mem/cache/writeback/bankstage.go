@@ -91,19 +91,25 @@ func (s *bankStage) canAcceptIntoPipeline(cur state) bool {
 
 // pullFromDirBuffer moves one transaction from the directory-to-bank buffer
 // into the bank, and reports whether it did.
+//
+// Two gates protect the way down to the write buffer: a full write buffer
+// must not be jammed, and one bank lane stays reserved for up-going
+// transactions. In FIFO order they hold back every transaction from the
+// directory. With a BankAdmitWindow above one they hold back only evictions
+// and fetches, and the read and write hits behind those within the window
+// pass them.
 func (s *bankStage) pullFromDirBuffer(next *state, spec Spec) bool {
-	// Do not jam the writeBufferBuffer, and always reserve one lane for
-	// up-going transactions.
 	downwardHeld := !next.WriteBufferBuf.CanPush() ||
 		next.BankDownwardInflightTransCounts[s.bankID] >= s.pipelineWidth-1
+	fifo := spec.BankAdmitWindow <= 1
 	pulled := false
 
-	cache.ScanWindow(&next.DirToBankBufs[s.bankID], 1, func(_, transIdx int) cache.ScanVerdict {
+	cache.ScanWindow(&next.DirToBankBufs[s.bankID], spec.BankAdmitWindow, func(_, transIdx int) cache.ScanVerdict {
 		if pulled {
 			return cache.ScanStop
 		}
 
-		if downwardHeld {
+		if downwardHeld && (fifo || next.Transactions[transIdx].Action.goesDown()) {
 			return cache.ScanSkip
 		}
 
@@ -180,13 +186,19 @@ func (s *bankStage) finishBank(trans *transactionState) {
 
 // finalizeTrans completes the bank visit of one transaction that has left the
 // bank pipeline, and reports whether it did. An entry whose destination has no
-// room is passed over for a younger one.
+// room is passed over for a younger one, within BankIssueWindow entries or
+// the whole queue when the window is zero.
 func (s *bankStage) finalizeTrans() bool {
 	next := &s.cache.comp.State
 	postBuf := &next.BankPostPipelineBufs[s.bankID]
 	finalized := false
 
-	cache.ScanWindow(postBuf, postBuf.Size(), func(_, idx int) cache.ScanVerdict {
+	window := s.cache.comp.Spec.BankIssueWindow
+	if window == 0 {
+		window = postBuf.Size()
+	}
+
+	cache.ScanWindow(postBuf, window, func(_, idx int) cache.ScanVerdict {
 		if finalized {
 			return cache.ScanStop
 		}
