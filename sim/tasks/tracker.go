@@ -51,7 +51,9 @@ func NewTracker(clock timing.TimeTeller, newID func() uint64, owns func(naming.N
 }
 
 // NewSelectiveTracker constructs a tracker with a fixed selection for new tasks.
-func NewSelectiveTracker(clock timing.TimeTeller, newID func() uint64, owns func(naming.Named) bool, selection Selection) *Tracker {
+func NewSelectiveTracker(
+	clock timing.TimeTeller, newID func() uint64, owns func(naming.Named) bool, selection Selection,
+) *Tracker {
 	if clock == nil || newID == nil || owns == nil {
 		panic("tasks: simulation services are required")
 	}
