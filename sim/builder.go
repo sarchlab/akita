@@ -25,6 +25,7 @@ type Builder struct {
 	outputPath        string
 	visTracingOnStart bool
 	taskTracking      bool
+	taskSelection     tasks.Selection
 	recordSource      bool
 	sourceFSes        map[string]fs.FS
 }
@@ -212,9 +213,17 @@ func (b Builder) createVisTracer(s *Simulation) {
 // also implied by WithVisTracingOnStart and WithMonitor.
 func (b Builder) WithTaskTracking() Builder { b.taskTracking = true; return b }
 
+// WithTaskSelection enables task tracking and selects which new tasks to record.
+// The zero selection retains all tasks, as WithTaskTracking does by default.
+func (b Builder) WithTaskSelection(selection tasks.Selection) Builder {
+	b.taskTracking = true
+	b.taskSelection = selection
+	return b
+}
+
 func (b Builder) createTaskTracker(s *Simulation) {
 	if b.taskTracking || b.visTracingOnStart || b.monitor != nil {
-		s.taskTracker = tasks.NewTracker(s.engine, s.NewID, s.ownsEntity)
+		s.taskTracker = tasks.NewSelectiveTracker(s.engine, s.NewID, s.ownsEntity, b.taskSelection)
 		s.registerEntity(&taskTrackerCheckpoint{Tracker: s.taskTracker})
 	}
 }

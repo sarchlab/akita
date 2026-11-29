@@ -94,6 +94,48 @@ func TestRegisteredPortTracksWithoutOwnerTrackerMethod(t *testing.T) {
 	}
 }
 
+func TestSelectionSkipsTasksBeforeAllocatingIDs(t *testing.T) {
+	owner := &namedPortOwner{name: "Agent"}
+	var startsConsidered []string
+	s := sim.MakeBuilder().WithTaskSelection(tasks.Selection{
+		PortBuffer: func(_ messaging.Port, msg messaging.Msg, incoming bool) bool {
+			return incoming && msg.Src == "Agent.Port"
+		},
+		Start: func(_ tasks.Owner, info tasks.StartInfo) bool {
+			startsConsidered = append(startsConsidered, info.Kind)
+			return info.Kind != tasks.KindReqOut
+		},
+	}).Build()
+	s.RegisterComponent(owner)
+	p := twowaybuffered.MakeBuilder().WithSimulation(s).Build()
+	owner.BindPort("Port", p)
+	s.RegisterPort(p)
+	(&taskPortConnection{}).BindPort(p)
+	events := &portTaskEvents{}
+	tracker := s.TaskTracker()
+	tracker.Subscribe(events)
+	require.NoError(t, s.Initialize())
+	defer func() { require.NoError(t, s.Terminate()) }()
+
+	msg := messaging.Msg{ID: s.NewID(), Src: p.AsRemote(), Dst: "Peer.Port"}
+	require.Zero(t, tracker.StartReqOut(owner, msg, 0))
+	p.Send(msg)
+	_, ok := p.RetrieveOutgoing()
+	require.True(t, ok)
+	p.Deliver(msg)
+	p.AddIncomingMilestone(messaging.WaitReason{})
+	_, ok = p.RetrieveIncoming()
+	require.True(t, ok)
+	req := tracker.StartReqIn(owner, msg)
+	tracker.EndReqIn(req)
+	require.Equal(t, msg.ID+3, s.NewID())
+	require.Equal(t, []string{tasks.KindReqOut, tasks.KindIncomingBuffer, tasks.KindReqIn}, startsConsidered)
+	require.Len(t, events.ends, 2)
+	require.Equal(t, tasks.KindIncomingBuffer, events.ends[0].Kind)
+	require.Equal(t, tasks.KindReqIn, events.ends[1].Kind)
+	require.Zero(t, events.ends[1].ParentID)
+}
+
 func TestPortTrackerCannotBeReboundAcrossSimulations(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "disabled", true: "enabled"}[enabled], func(t *testing.T) {
