@@ -41,6 +41,8 @@ func TestArbitrationDefaultsKeepTiming(t *testing.T) {
 	}
 	const ticksBefore = 44
 
+	// BankIssueWindow stays zero: the bank output has always looked at its
+	// whole queue, and one would make it FIFO.
 	explicit := arbSpec()
 	explicit.DirAdmitWindow, explicit.DirIssueWindow, explicit.BankAdmitWindow = 1, 1, 1
 	explicit.DirAdmitQueueCapacity = explicit.NumReqPerCycle

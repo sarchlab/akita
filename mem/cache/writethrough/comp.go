@@ -48,26 +48,39 @@ type Spec struct {
 	// zero value disables it.
 	TagBanks cache.TagBanks `json:"tag_banks"`
 
-	// Arbitration windows. A stage serves the oldest entry of a queue that can
-	// proceed among the first Window entries; zero and one are FIFO.
-	//
-	// DirAdmitWindow lets a request pass older requests that wait for a tag
-	// lookup port. DirIssueWindow lets a request pass older requests that wait
-	// for an earlier access to their own cache line. The bank windows are
-	// accepted for symmetry with the write-back cache; no bank entry of this
-	// cache waits on its own, so they do not change timing.
-	DirAdmitWindow  int `json:"dir_admit_window"`
-	DirIssueWindow  int `json:"dir_issue_window"`
+	// DirAdmitWindow is the number of entries at the front of the directory
+	// input queue that may start their lookup out of order: a request passes
+	// older requests that wait for a tag lookup port. Zero and one are FIFO.
+	DirAdmitWindow int `json:"dir_admit_window"`
+
+	// DirIssueWindow is the number of entries at the front of the directory
+	// output queue that may be issued out of order: a request passes older
+	// requests that wait for an earlier access to their own cache line. Zero
+	// and one are FIFO.
+	DirIssueWindow int `json:"dir_issue_window"`
+
+	// BankAdmitWindow is accepted for symmetry with the write-back cache. No
+	// bank entry of this cache waits on its own, so it does not change timing.
 	BankAdmitWindow int `json:"bank_admit_window"`
+
+	// BankIssueWindow is accepted for symmetry with the write-back cache. No
+	// bank entry of this cache waits on its own, so it does not change timing.
 	BankIssueWindow int `json:"bank_issue_window"`
 
-	// Capacities of the arbitrated queues: the directory input and output
-	// queues, and each bank's input and output queue. Zero keeps the size
-	// derived from the widths (NumReqPerCycle for the input queues,
-	// DirectoryWidth and BankWidth for the output queues).
-	DirAdmitQueueCapacity  int `json:"dir_admit_queue_capacity"`
-	DirIssueQueueCapacity  int `json:"dir_issue_queue_capacity"`
+	// DirAdmitQueueCapacity is the capacity of the directory input queue.
+	// Zero uses NumReqPerCycle.
+	DirAdmitQueueCapacity int `json:"dir_admit_queue_capacity"`
+
+	// DirIssueQueueCapacity is the capacity of the directory output queue.
+	// Zero uses DirectoryWidth.
+	DirIssueQueueCapacity int `json:"dir_issue_queue_capacity"`
+
+	// BankAdmitQueueCapacity is the capacity of each bank's input queue. Zero
+	// uses NumReqPerCycle.
 	BankAdmitQueueCapacity int `json:"bank_admit_queue_capacity"`
+
+	// BankIssueQueueCapacity is the capacity of each bank's output queue.
+	// Zero uses BankWidth.
 	BankIssueQueueCapacity int `json:"bank_issue_queue_capacity"`
 }
 
