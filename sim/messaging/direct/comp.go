@@ -95,13 +95,8 @@ func (c *Connection) BindPort(port messaging.Port) {
 }
 
 // NotifyAvailable is called by a port to notify the connection can deliver again.
-func (c *Connection) NotifyAvailable(p messaging.Port) {
-	for _, port := range c.ports.ports {
-		if port == p {
-			continue
-		}
-		port.NotifyAvailable()
-	}
+func (c *Connection) NotifyAvailable(_ messaging.Port) {
+	// Retry delivery. Retrieving from a full outgoing queue wakes its owner.
 	c.ticks.TickNow()
 }
 

@@ -99,6 +99,19 @@ func TestDirectConnection(t *testing.T) {
 		connection.Handle(tick)
 	})
 
+	t.Run("should retry delivery when the destination frees space", func(t *testing.T) {
+		setup1(t)
+
+		now := timing.VTimeInPicoSec(10000)
+		engine.EXPECT().CurrentTime().Return(now)
+		engine.EXPECT().Schedule(gomock.Any()).Do(func(evt ticking.Event) {
+			require.Equal(t, now, evt.Time())
+			require.Equal(t, connection.Name(), evt.HandlerID())
+		})
+
+		connection.NotifyAvailable(port2)
+	})
+
 	t.Run("should keep outgoing messages queued when delivery is blocked", func(t *testing.T) {
 		setup1(t)
 
