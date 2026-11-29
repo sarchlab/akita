@@ -60,33 +60,38 @@ func TestRegisteredPortTracksWithoutOwnerTrackerMethod(t *testing.T) {
 			}
 			require.NoError(t, s.Initialize())
 			advanceTaskClock(t, s, 10)
-			outID, inID := s.NewID(), s.NewID()
-			p.Send(messaging.Msg{ID: outID, Src: p.AsRemote(), Dst: "Peer.Port"})
-			p.Deliver(messaging.Msg{ID: inID, Src: "Peer.Port", Dst: p.AsRemote()})
+			ids := []uint64{s.NewID(), s.NewID(), s.NewID(), s.NewID()}
+			for i := 0; i < len(ids); i += 2 {
+				p.Send(messaging.Msg{ID: ids[i], Src: p.AsRemote(), Dst: "Peer.Port"})
+				p.Deliver(messaging.Msg{ID: ids[i+1], Src: "Peer.Port", Dst: p.AsRemote()})
+			}
 			nextID := s.NewID()
 			if enabled {
-				require.Equal(t, inID+3, nextID, "exactly two buffer tasks use the simulation allocator")
+				require.Equal(t, ids[3]+5, nextID, "exactly four buffer tasks use the simulation allocator")
 			} else {
-				require.Equal(t, inID+1, nextID, "disabled port tracking allocates no IDs")
+				require.Equal(t, ids[3]+1, nextID, "disabled port tracking allocates no IDs")
 			}
 			advanceTaskClock(t, s, 20)
-			_, ok := p.RetrieveOutgoing()
-			require.True(t, ok)
-			_, ok = p.RetrieveIncoming()
-			require.True(t, ok)
+			for range 2 {
+				_, ok := p.RetrieveOutgoing()
+				require.True(t, ok)
+				_, ok = p.RetrieveIncoming()
+				require.True(t, ok)
+			}
 			if enabled {
-				require.Len(t, portEvents.starts, 2)
-				require.Len(t, portEvents.ends, 2)
+				require.Len(t, portEvents.starts, len(ids))
+				require.Len(t, portEvents.ends, len(ids))
 				require.Equal(t, portEvents.starts, componentEvents.starts)
 				require.Equal(t, portEvents.ends, componentEvents.ends)
-				for i, direction := range []string{"outgoing", "incoming"} {
+				for i, direction := range []string{"outgoing", "incoming", "outgoing", "incoming"} {
 					ended := portEvents.ends[i]
+					require.Equal(t, "Agent.Port."+direction, portEvents.starts[i].Location)
 					require.Equal(t, "Agent.Port."+direction, ended.Location)
 					require.Equal(t, timing.VTimeInPicoSec(10), ended.StartTime)
 					require.Equal(t, timing.VTimeInPicoSec(20), ended.EndTime)
-					require.Equal(t, []uint64{outID, inID}[i], ended.MsgID)
+					require.Equal(t, ids[i], ended.MsgID)
 				}
-				t.Log("A custom owner without a tracker getter produced both port buffer tasks over [10,20], " +
+				t.Log("A custom owner without a tracker getter produced four port buffer tasks over [10,20], " +
 					"visible to port and component subscribers")
 			}
 			require.NoError(t, s.Terminate())
