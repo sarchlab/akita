@@ -10,7 +10,7 @@ import (
 // State. Disabled tracking returns zero without consulting the clock or ID
 // generator. Simulation behavior must not depend on numeric ID values.
 func (t *Tracker) StartTask(o Owner, info StartInfo) uint64 {
-	if t == nil {
+	if t == nil || (t.selection.Start != nil && !t.selection.Start(o, info)) {
 		return 0
 	}
 	t.mu.Lock()

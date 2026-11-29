@@ -31,6 +31,10 @@ type Port struct {
 
 	incomingBuf queueing.Buffer[bufferEntry]
 	outgoingBuf queueing.Buffer[bufferEntry]
+
+	// Filled under lock on the first traced message in each direction.
+	incomingTaskLocation string
+	outgoingTaskLocation string
 }
 
 // AsRemote returns the remote port name.
@@ -196,7 +200,7 @@ func (p *Port) RetrieveIncoming() (messaging.Msg, bool) {
 	}
 
 	p.endBufferTask(&entry, true)
-	p.headMilestone(&p.incomingBuf, tasks.Reason(tasks.MilestoneKindQueue, p.name))
+	p.headMilestone(&p.incomingBuf, tasks.Reason(tasks.MilestoneKindQueue, p.name), true)
 
 	if p.incomingBuf.Size() == p.incomingBuf.Capacity()-1 {
 		p.conn.NotifyAvailable(p)
@@ -229,7 +233,7 @@ func (p *Port) RetrieveOutgoing() (messaging.Msg, bool) {
 	}
 
 	p.endBufferTask(&entry, false)
-	p.headMilestone(&p.outgoingBuf, tasks.Reason(tasks.MilestoneKindQueue, p.name))
+	p.headMilestone(&p.outgoingBuf, tasks.Reason(tasks.MilestoneKindQueue, p.name), false)
 
 	if p.outgoingBuf.Size() == p.outgoingBuf.Capacity()-1 {
 		owner.NotifyPortFree(p)

@@ -8,6 +8,15 @@ import (
 	"github.com/sarchlab/akita/v5/sim/timing"
 )
 
+// Selection filters new work at its source. Nil predicates accept everything.
+// PortBuffer is an optional early check before a port constructs its task labels.
+// Start applies to all remaining starts. Predicates must be safe for concurrent
+// calls and must not acquire port locks or call back into the tracker.
+type Selection struct {
+	PortBuffer func(port messaging.Port, msg messaging.Msg, incoming bool) bool
+	Start      func(owner Owner, info StartInfo) bool
+}
+
 type entry struct {
 	task      Task
 	owner     string
@@ -21,6 +30,7 @@ type entry struct {
 // must still support the concurrency contract so storage can be sharded later.
 // Construct a Tracker with NewTracker; its zero value is not ready for use.
 type Tracker struct {
+	selection Selection
 	clock     timing.TimeTeller
 	newID     func() uint64
 	owns      func(naming.Named) bool
@@ -37,11 +47,23 @@ type Tracker struct {
 // inventory, not merely match names. Applications normally use
 // sim.Builder.WithTaskTracking instead of constructing this service themselves.
 func NewTracker(clock timing.TimeTeller, newID func() uint64, owns func(naming.Named) bool) *Tracker {
+	return NewSelectiveTracker(clock, newID, owns, Selection{})
+}
+
+// NewSelectiveTracker constructs a tracker with a fixed selection for new tasks.
+func NewSelectiveTracker(
+	clock timing.TimeTeller, newID func() uint64, owns func(naming.Named) bool, selection Selection,
+) *Tracker {
 	if clock == nil || newID == nil || owns == nil {
 		panic("tasks: simulation services are required")
 	}
-	return &Tracker{clock: clock, newID: newID, owns: owns,
+	return &Tracker{selection: selection, clock: clock, newID: newID, owns: owns,
 		open: make(map[uint64]*entry), byScope: make(map[string][]int)}
+}
+
+// TracksPortBuffer reports whether the port should prepare this message's task.
+func (t *Tracker) TracksPortBuffer(port messaging.Port, msg messaging.Msg, incoming bool) bool {
+	return t != nil && (t.selection.PortBuffer == nil || t.selection.PortBuffer(port, msg, incoming))
 }
 
 // Subscribe registers an observer for future events, including the complete end

@@ -25,7 +25,7 @@ func (p *Port) AddIncomingMilestone(reason messaging.WaitReason) {
 	}
 	p.lock.Lock()
 	defer p.lock.Unlock()
-	p.headMilestone(&p.incomingBuf, p.waitReason(reason, true))
+	p.headMilestone(&p.incomingBuf, reason, true)
 }
 
 // AddOutgoingMilestone records a resolved wait on the current outgoing head.
@@ -35,18 +35,21 @@ func (p *Port) AddOutgoingMilestone(reason messaging.WaitReason) {
 	}
 	p.lock.Lock()
 	defer p.lock.Unlock()
-	p.headMilestone(&p.outgoingBuf, p.waitReason(reason, false))
+	p.headMilestone(&p.outgoingBuf, reason, false)
 }
 
 func (p *Port) startBufferTask(msg messaging.Msg, incoming bool) bufferEntry {
 	entry := bufferEntry{Message: msg}
 	tracker := p.simulation.TaskTracker()
-	if tracker == nil {
+	if !tracker.TracksPortBuffer(p, msg, incoming) {
 		return entry
 	}
-	kind, direction := tasks.KindOutgoingBuffer, ".outgoing"
+	kind, suffix, location := tasks.KindOutgoingBuffer, ".outgoing", &p.outgoingTaskLocation
 	if incoming {
-		kind, direction = tasks.KindIncomingBuffer, ".incoming"
+		kind, suffix, location = tasks.KindIncomingBuffer, ".incoming", &p.incomingTaskLocation
+	}
+	if *location == "" {
+		*location = p.name + suffix
 	}
 	what := "metadata"
 	if typ := reflect.TypeOf(msg.Payload); typ != nil {
@@ -56,8 +59,10 @@ func (p *Port) startBufferTask(msg messaging.Msg, incoming bool) bufferEntry {
 		}
 	}
 	entry.TaskID = tracker.StartTask(p, tasks.StartInfo{MsgID: msg.ID, Kind: kind,
-		What: what, Location: p.name + direction, Detail: msg})
-	entry.LastMilestoneTime = tracker.CurrentTime()
+		What: what, Location: *location, Detail: msg})
+	if entry.TaskID != 0 {
+		entry.LastMilestoneTime = tracker.CurrentTime()
+	}
 	return entry
 }
 
@@ -79,12 +84,12 @@ func (p *Port) waitReason(reason messaging.WaitReason, incoming bool) messaging.
 	return tasks.Reason(tasks.MilestoneKindNetworkBusy, name)
 }
 
-func (p *Port) headMilestone(buf *queueing.Buffer[bufferEntry], reason messaging.WaitReason) {
+func (p *Port) headMilestone(buf *queueing.Buffer[bufferEntry], reason messaging.WaitReason, incoming bool) {
 	entry, ok := buf.Peek()
-	if !ok {
+	if !ok || entry.TaskID == 0 {
 		return
 	}
-	p.bufferMilestone(&entry, reason)
+	p.bufferMilestone(&entry, p.waitReason(reason, incoming))
 	buf.UpdateFront(entry)
 }
 

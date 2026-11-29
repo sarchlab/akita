@@ -14,6 +14,17 @@ clock. Argument expressions are still evaluated by Go before the helper runs;
 expensive optional arguments may need a caller-side guard. Tracking consumes
 simulation IDs, so simulation decisions must not depend on numeric ID values.
 
+Use `WithTaskSelection(tasks.Selection{...})` for a timing run that needs
+only part of the task stream. A zero selection records all tasks. The optional
+`PortBuffer` predicate examines the port, message and queue direction before
+the port prepares a label or starts a buffer task. Return false from it to
+disable port tasks while retaining component tasks. The optional `Start`
+predicate selects among all remaining tasks before the tracker allocates an ID,
+reads the clock, records message correlation, or notifies subscribers. A kept
+request whose sender task was excluded has a zero parent ID. Predicates are
+fixed at build time and must support parallel calls. Selection applies to new
+starts; open tasks restored from a checkpoint can still be completed.
+
 ## Component commands
 
 `tasks.Owner` embeds only `naming.Named`: an owner supplies `Name() string`.

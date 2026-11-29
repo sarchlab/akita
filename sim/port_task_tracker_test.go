@@ -60,38 +60,85 @@ func TestRegisteredPortTracksWithoutOwnerTrackerMethod(t *testing.T) {
 			}
 			require.NoError(t, s.Initialize())
 			advanceTaskClock(t, s, 10)
-			outID, inID := s.NewID(), s.NewID()
-			p.Send(messaging.Msg{ID: outID, Src: p.AsRemote(), Dst: "Peer.Port"})
-			p.Deliver(messaging.Msg{ID: inID, Src: "Peer.Port", Dst: p.AsRemote()})
+			ids := []uint64{s.NewID(), s.NewID(), s.NewID(), s.NewID()}
+			for i := 0; i < len(ids); i += 2 {
+				p.Send(messaging.Msg{ID: ids[i], Src: p.AsRemote(), Dst: "Peer.Port"})
+				p.Deliver(messaging.Msg{ID: ids[i+1], Src: "Peer.Port", Dst: p.AsRemote()})
+			}
 			nextID := s.NewID()
 			if enabled {
-				require.Equal(t, inID+3, nextID, "exactly two buffer tasks use the simulation allocator")
+				require.Equal(t, ids[3]+5, nextID, "exactly four buffer tasks use the simulation allocator")
 			} else {
-				require.Equal(t, inID+1, nextID, "disabled port tracking allocates no IDs")
+				require.Equal(t, ids[3]+1, nextID, "disabled port tracking allocates no IDs")
 			}
 			advanceTaskClock(t, s, 20)
-			_, ok := p.RetrieveOutgoing()
-			require.True(t, ok)
-			_, ok = p.RetrieveIncoming()
-			require.True(t, ok)
+			for range 2 {
+				_, ok := p.RetrieveOutgoing()
+				require.True(t, ok)
+				_, ok = p.RetrieveIncoming()
+				require.True(t, ok)
+			}
 			if enabled {
-				require.Len(t, portEvents.starts, 2)
-				require.Len(t, portEvents.ends, 2)
+				require.Len(t, portEvents.starts, len(ids))
+				require.Len(t, portEvents.ends, len(ids))
 				require.Equal(t, portEvents.starts, componentEvents.starts)
 				require.Equal(t, portEvents.ends, componentEvents.ends)
-				for i, direction := range []string{"outgoing", "incoming"} {
+				for i, direction := range []string{"outgoing", "incoming", "outgoing", "incoming"} {
 					ended := portEvents.ends[i]
+					require.Equal(t, "Agent.Port."+direction, portEvents.starts[i].Location)
 					require.Equal(t, "Agent.Port."+direction, ended.Location)
 					require.Equal(t, timing.VTimeInPicoSec(10), ended.StartTime)
 					require.Equal(t, timing.VTimeInPicoSec(20), ended.EndTime)
-					require.Equal(t, []uint64{outID, inID}[i], ended.MsgID)
+					require.Equal(t, ids[i], ended.MsgID)
 				}
-				t.Log("A custom owner without a tracker getter produced both port buffer tasks over [10,20], " +
+				t.Log("A custom owner without a tracker getter produced four port buffer tasks over [10,20], " +
 					"visible to port and component subscribers")
 			}
 			require.NoError(t, s.Terminate())
 		})
 	}
+}
+
+func TestSelectionSkipsTasksBeforeAllocatingIDs(t *testing.T) {
+	owner := &namedPortOwner{name: "Agent"}
+	var startsConsidered []string
+	s := sim.MakeBuilder().WithTaskSelection(tasks.Selection{
+		PortBuffer: func(_ messaging.Port, msg messaging.Msg, incoming bool) bool {
+			return incoming && msg.Src == "Agent.Port"
+		},
+		Start: func(_ tasks.Owner, info tasks.StartInfo) bool {
+			startsConsidered = append(startsConsidered, info.Kind)
+			return info.Kind != tasks.KindReqOut
+		},
+	}).Build()
+	s.RegisterComponent(owner)
+	p := twowaybuffered.MakeBuilder().WithSimulation(s).Build()
+	owner.BindPort("Port", p)
+	s.RegisterPort(p)
+	(&taskPortConnection{}).BindPort(p)
+	events := &portTaskEvents{}
+	tracker := s.TaskTracker()
+	tracker.Subscribe(events)
+	require.NoError(t, s.Initialize())
+	defer func() { require.NoError(t, s.Terminate()) }()
+
+	msg := messaging.Msg{ID: s.NewID(), Src: p.AsRemote(), Dst: "Peer.Port"}
+	require.Zero(t, tracker.StartReqOut(owner, msg, 0))
+	p.Send(msg)
+	_, ok := p.RetrieveOutgoing()
+	require.True(t, ok)
+	p.Deliver(msg)
+	p.AddIncomingMilestone(messaging.WaitReason{})
+	_, ok = p.RetrieveIncoming()
+	require.True(t, ok)
+	req := tracker.StartReqIn(owner, msg)
+	tracker.EndReqIn(req)
+	require.Equal(t, msg.ID+3, s.NewID())
+	require.Equal(t, []string{tasks.KindReqOut, tasks.KindIncomingBuffer, tasks.KindReqIn}, startsConsidered)
+	require.Len(t, events.ends, 2)
+	require.Equal(t, tasks.KindIncomingBuffer, events.ends[0].Kind)
+	require.Equal(t, tasks.KindReqIn, events.ends[1].Kind)
+	require.Zero(t, events.ends[1].ParentID)
 }
 
 func TestPortTrackerCannotBeReboundAcrossSimulations(t *testing.T) {
