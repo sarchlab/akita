@@ -70,7 +70,7 @@ type Spec struct {
     // Routing is read directly from Spec.
     Bottom mem.AddressMapper // destinations, interleaving, optional range/fallback
 
-    // Optional arbitration settings; zero values keep FIFO timing.
+    // Optional arbitration settings; zero values keep the previous timing.
     TagBanks cache.TagBanks // tag lookup ports per bank
     DirAdmitWindow, DirIssueWindow   int
     BankAdmitWindow, BankIssueWindow int
@@ -198,11 +198,12 @@ the directory output queue now holds two entries instead of one.
 ## Directory and bank arbitration
 
 The directory and each bank take entries from an input queue and, after the
-pipeline, from an output queue. By default each of these queues is served in
-order, so an entry that cannot proceed holds back the entries behind it. The
-settings below add a modeled resource (tag lookup ports) and let a stage serve
-the oldest entry that can proceed among the first entries of a queue. Every
-zero value keeps the default timing.
+pipeline, from an output queue. By default the directory queues and the bank
+input queue are served in order, so an entry that cannot proceed holds back
+the entries behind it; the bank output queue already looks past an entry whose
+destination has no room. The settings below add a modeled resource (tag lookup
+ports) and let a stage serve the oldest entry that can proceed among the first
+entries of a queue. Every zero value keeps the default behavior and timing.
 
 ### Tag banks
 
