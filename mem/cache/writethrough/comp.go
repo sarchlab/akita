@@ -82,6 +82,20 @@ type Spec struct {
 	// BankIssueQueueCapacity is the capacity of each bank's output queue.
 	// Zero uses BankWidth.
 	BankIssueQueueCapacity int `json:"bank_issue_queue_capacity"`
+
+	// DirPipelineStall selects what the directory pipeline does when the
+	// directory output queue has no room: "lane-independent" (default, also
+	// used when empty), "last-stage-blocking", or "global-stall". With
+	// independent lanes two requests can leave the pipeline in the opposite
+	// order; the other two keep the order in which lookups started. It has no
+	// effect when DirLatency is zero.
+	DirPipelineStall queueing.PipelineStall `json:"dir_pipeline_stall"`
+
+	// BankPipelineStall selects what each bank pipeline does when the bank
+	// output queue has no room: "lane-independent" (default, also used when
+	// empty), "last-stage-blocking", or "global-stall". It has no effect when
+	// BankLatency is zero.
+	BankPipelineStall queueing.PipelineStall `json:"bank_pipeline_stall"`
 }
 
 // blockSize returns the size of a cache line, 2^Log2BlockSize bytes.

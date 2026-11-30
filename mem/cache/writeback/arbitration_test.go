@@ -10,6 +10,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	akitasim "github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/queueing"
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/stretchr/testify/require"
@@ -50,6 +51,8 @@ func TestArbitrationDefaultsKeepTiming(t *testing.T) {
 	explicit.DirIssueQueueCapacity = explicit.DirectoryWidth
 	explicit.BankAdmitQueueCapacity = explicit.NumReqPerCycle
 	explicit.BankIssueQueueCapacity = explicit.BankWidth
+	explicit.DirPipelineStall = queueing.PipelineStallLaneIndependent
+	explicit.BankPipelineStall = queueing.PipelineStallLaneIndependent
 
 	for name, spec := range map[string]Spec{"omitted": arbSpec(), "explicit FIFO": explicit} {
 		r := newArbRig(t, spec)

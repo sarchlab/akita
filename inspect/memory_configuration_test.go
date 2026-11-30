@@ -73,9 +73,23 @@ func TestCacheArbitrationSchema(t *testing.T) {
 			require.EqualValues(t, 0, field.Default, "%s.%s defaults to today's behavior", definition.Name, name)
 			require.NotEmpty(t, field.Doc, "%s.%s", definition.Name, name)
 		}
+
+		for name, jsonName := range map[string]string{
+			"DirPipelineStall":  "dir_pipeline_stall",
+			"BankPipelineStall": "bank_pipeline_stall",
+		} {
+			field := fields[name]
+			require.Equal(t, jsonName, field.JSONName, "%s.%s", definition.Name, name)
+			require.ElementsMatch(t,
+				[]string{"lane-independent", "last-stage-blocking", "global-stall"}, field.Choices,
+				"%s.%s", definition.Name, name)
+			require.Equal(t, "", field.Default, "%s.%s defaults to lane-independent", definition.Name, name)
+			require.NotEmpty(t, field.Doc, "%s.%s", definition.Name, name)
+		}
 	}
 
-	t.Log("both caches expose the same documented tag-bank, window, and queue-capacity settings, all defaulting to zero")
+	t.Log("both caches expose the same documented tag-bank, window, queue-capacity, and pipeline-stall settings, " +
+		"all defaulting to the zero value")
 }
 
 func TestMMUCachePeerAddressesInSpec(t *testing.T) {

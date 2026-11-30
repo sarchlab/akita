@@ -51,8 +51,8 @@ func (s *state) Initialize(c *Comp) {
 		wbToBank[i] = queueing.MakeBuffer[int](spec.NumReqPerCycle)
 
 		// A zero-latency stage bypasses its pipeline, which stays empty.
-		bankPipes[i] = queueing.MakeFastPipeline[int](
-			spec.BankWidth, max(spec.BankLatency, 1), spec.Freq, c)
+		bankPipes[i] = queueing.MakeFastPipelineWithStall[int](
+			spec.BankWidth, max(spec.BankLatency, 1), spec.Freq, c, spec.BankPipelineStall)
 		bankPostBufs[i] = queueing.MakeBuffer[int](
 			cache.QueueCapacity(spec.BankIssueQueueCapacity, spec.BankWidth))
 	}
@@ -69,8 +69,9 @@ func (s *state) Initialize(c *Comp) {
 
 		WriteBufferBuf: queueing.MakeBuffer[int](spec.NumReqPerCycle),
 
-		DirPipeline: queueing.MakeFastPipeline[int](
-			spec.DirectoryWidth, max(spec.DirLatency, 1), dirStepFreq, dirStepClock{comp: c}),
+		DirPipeline: queueing.MakeFastPipelineWithStall[int](
+			spec.DirectoryWidth, max(spec.DirLatency, 1), dirStepFreq, dirStepClock{comp: c},
+			spec.DirPipelineStall),
 		DirPostPipelineBuf: queueing.MakeBuffer[int](
 			cache.QueueCapacity(spec.DirIssueQueueCapacity, spec.DirectoryWidth)),
 
@@ -179,6 +180,13 @@ func validateArbitration(spec Spec) error {
 
 	if err := validateBankOutput(spec); err != nil {
 		return err
+	}
+
+	if err := spec.DirPipelineStall.Validate(); err != nil {
+		return fmt.Errorf("DirPipelineStall: %w", err)
+	}
+	if err := spec.BankPipelineStall.Validate(); err != nil {
+		return fmt.Errorf("BankPipelineStall: %w", err)
 	}
 
 	return spec.TagBanks.Validate()

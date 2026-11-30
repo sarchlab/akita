@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem/cache"
+	"github.com/sarchlab/akita/v5/sim/queueing"
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/stretchr/testify/require"
@@ -62,6 +63,8 @@ func TestArbitrationDefaultsKeepTiming(t *testing.T) {
 		spec.DirIssueQueueCapacity = spec.DirectoryWidth
 		spec.BankAdmitQueueCapacity = spec.NumReqPerCycle
 		spec.BankIssueQueueCapacity = spec.BankWidth
+		spec.DirPipelineStall = queueing.PipelineStallLaneIndependent
+		spec.BankPipelineStall = queueing.PipelineStallLaneIndependent
 	}
 	bankWindows := func(spec *Spec) { spec.BankAdmitWindow, spec.BankIssueWindow = 4, 4 }
 
