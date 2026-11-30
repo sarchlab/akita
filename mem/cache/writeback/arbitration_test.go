@@ -31,9 +31,9 @@ func mixedWorkload(r *arbRig) {
 }
 
 // TestArbitrationDefaultsKeepTiming checks that a cache without the
-// arbitration settings, and one that spells out FIFO order and the
-// width-derived queue sizes, both respond in the cycles the cache responded in
-// before the settings existed.
+// arbitration settings, and one that spells out FIFO order, the width-derived
+// queue sizes, and lane-independent pipelines, both respond in the cycles the
+// cache responded in before the settings existed.
 func TestArbitrationDefaultsKeepTiming(t *testing.T) {
 	// Recorded with this workload on the cache before arbitration windows.
 	before := map[string]uint64{
@@ -334,10 +334,18 @@ func TestAdmitWindowLetsOtherBankPassWaitingRequest(t *testing.T) {
 	require.Equal(t, windowed["a"], windowed["b"], "within the window B starts with A")
 }
 
-// tagPortRecorder counts the tag-port milestones of every task.
+// tagPortRecorder counts the tag-port milestones of every req_in task, and
+// remembers which request each of those tasks serves.
 type tagPortRecorder struct {
 	tasks.NopObserver
-	waits map[uint64]int
+	requests map[uint64]uint64 // req_in task ID -> request message ID
+	waits    map[uint64]int    // task ID -> tag-port milestones
+}
+
+func (r *tagPortRecorder) TaskStarted(task tasks.Task) {
+	if task.Kind == tasks.KindReqIn {
+		r.requests[task.ID] = task.MsgID
+	}
 }
 
 func (r *tagPortRecorder) MilestoneAdded(m tasks.Milestone) {
@@ -346,8 +354,26 @@ func (r *tagPortRecorder) MilestoneAdded(m tasks.Milestone) {
 	}
 }
 
+// waitsByLabel returns the number of tag-port milestones of every labeled
+// request that has one, by label. It fails if a milestone sits on a task that
+// is not the req_in of a labeled request.
+func (r *tagPortRecorder) waitsByLabel(t *testing.T, labels map[uint64]string) map[string]int {
+	t.Helper()
+
+	out := map[string]int{}
+	for task, count := range r.waits {
+		msgID, isReqIn := r.requests[task]
+		require.True(t, isReqIn, "task %d with a tag-port milestone is not a req_in", task)
+		label := labels[msgID]
+		require.NotEmpty(t, label, "task %d serves an unlabeled request", task)
+		out[label] += count
+	}
+
+	return out
+}
+
 func TestTagPortWaitIsReportedOncePerBlockedRequest(t *testing.T) {
-	rec := &tagPortRecorder{waits: map[uint64]int{}}
+	rec := &tagPortRecorder{requests: map[uint64]uint64{}, waits: map[uint64]int{}}
 	spec := arbSpec()
 	spec.TagBanks = arbTagBanks()
 
@@ -363,10 +389,15 @@ func TestTagPortWaitIsReportedOncePerBlockedRequest(t *testing.T) {
 	cycles := r.cycles()
 	require.Equal(t, cycles["a"]+2, cycles["e"], "the third request retried for two cycles")
 	require.Equal(t, cycles["e"], cycles["b"], "in FIFO order B queues behind E")
-	require.Len(t, rec.waits, 2, "C and E waited for a port; A did not, and B only queued behind them")
-	for task, count := range rec.waits {
-		require.Equal(t, 1, count, "task %d reports its tag-port wait once", task)
+
+	served := map[string]bool{}
+	for _, msgID := range rec.requests {
+		served[r.labels[msgID]] = true
 	}
+	require.Equal(t, map[string]bool{"a": true, "b": true, "c": true, "e": true}, served,
+		"every request has a req_in task")
+	require.Equal(t, map[string]int{"c": 1, "e": 1}, rec.waitsByLabel(t, r.labels),
+		"C and E were refused a port and report it once; A got one, and B only queued behind them")
 }
 
 func TestBankAdmitWindowLetsHitsPassHeldEvictions(t *testing.T) {
