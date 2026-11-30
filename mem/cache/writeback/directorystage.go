@@ -34,7 +34,9 @@ func (ds *directoryStage) Tick() (madeProgress bool) {
 // pipeline, up to NumReqPerCycle per step. A transaction that waits for an
 // earlier access to its own cache line keeps its place; the transactions behind
 // it within DirIssueWindow may pass it, except those for the same line. Any
-// other reason to wait stalls the queue.
+// other reason to wait stalls the queue. This keeps same-line order among the
+// entries of the post-pipeline buffer only: the pipeline in front of it can
+// already have delivered two transactions in the opposite order.
 func (ds *directoryStage) processTransaction() bool {
 	spec := ds.cache.comp.Spec
 	next := &ds.cache.comp.State
@@ -151,8 +153,8 @@ func (ds *directoryStage) issue(idx int, trans *transactionState) bool {
 // the directory pipeline, up to NumReqPerCycle per step and while the pipeline
 // has room. A transaction whose tag bank has no lookup port left this cycle
 // waits in the buffer; the transactions behind it within DirAdmitWindow may
-// pass it. Transactions of one bank keep their order, because a bank that
-// turns one away has no port for a younger one either.
+// pass it. Transactions of one bank leave the buffer in the order they entered
+// it, because a bank that turns one away has no port for a younger one either.
 func (ds *directoryStage) acceptNewTransaction() bool {
 	spec := ds.cache.comp.Spec
 	next := &ds.cache.comp.State

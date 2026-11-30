@@ -472,8 +472,8 @@ cycles.
   among the first N entries of a queue. `DirAdmitWindow` lets a request pass
   requests that wait for a tag port. `DirIssueWindow` lets a request pass
   requests that wait for an earlier access to their own cache line; accesses
-  to one line keep their order, and every other reason to wait still stalls
-  the queue. `BankAdmitWindow` lets write-back hits pass evictions and fetches
+  to one line that are in the directory output queue keep their order there,
+  and every other reason to wait still stalls the queue. `BankAdmitWindow` lets write-back hits pass evictions and fetches
   held by the write buffer or the reserved up-going lane. `BankIssueWindow`
   bounds the write-back bank output scan, which looked at the whole queue
   before and still does at zero. The write-through bank windows are accepted
@@ -491,6 +491,17 @@ cycles.
   These four are the exception to the earlier rule that internal queue
   capacities are not configuration fields; the other internal queues stay
   derived.
+
+Known limitation: the directory pipeline's lanes drain independently, so two
+requests that entered the pipeline in different cycles can leave it in the
+opposite order when the directory output queue is backed up. A younger read
+can then be issued before an older write to the same line and return the old
+data. This is existing behavior that does not depend on any new setting: it
+reproduces on the previous code when requests arrive on successive cycles. Tag
+banks spread a same-cycle burst over several cycles, so they make this pattern
+more likely. The arbitration windows keep same-line order only among the
+entries they see in their queue. Ordering modes for the pipeline are a
+separate follow-up change.
 
 `mem/cache` exports the shared pieces for custom caches: `ScanWindow`,
 `LineHazard`, `BlockedLines`, `TagBanks`, `TagPortState`, and `QueueCapacity`.

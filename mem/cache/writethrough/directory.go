@@ -33,8 +33,8 @@ func (d *directory) Tick() (madeProgress bool) {
 // directory pipeline, up to NumReqPerCycle per cycle and while the pipeline has
 // room. A transaction whose tag bank has no lookup port left this cycle waits
 // in the buffer; the transactions behind it within DirAdmitWindow may pass it.
-// Transactions of one bank keep their order, because a bank that turns one
-// away has no port for a younger one either.
+// Transactions of one bank leave the buffer in the order they entered it,
+// because a bank that turns one away has no port for a younger one either.
 func (d *directory) acceptIntoPipeline() bool {
 	spec := d.cache.comp.Spec
 	next := &d.cache.comp.State
@@ -126,7 +126,9 @@ func (d *directory) admit(transIdx int) {
 // pipeline, up to NumReqPerCycle per cycle. A transaction that waits for an
 // earlier access to its own cache line keeps its place; the transactions behind
 // it within DirIssueWindow may pass it, except those for the same line. Any
-// other reason to wait stalls the queue.
+// other reason to wait stalls the queue. This keeps same-line order among the
+// entries of the post-pipeline buffer only: the pipeline in front of it can
+// already have delivered two transactions in the opposite order.
 //
 // The pipeline traversal is marked as work on the req_in before every attempt
 // (so it is not absorbed by a same-tick hardware-resource/data milestone

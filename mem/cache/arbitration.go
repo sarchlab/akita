@@ -94,7 +94,8 @@ func LineHazard(
 
 // BlockedLines lists the cache lines whose accesses an issue scan has
 // skipped. A younger access to a listed line must stay behind the skipped
-// one, so that accesses to the same line keep their order.
+// one, so that the accesses to a line that are in the scanned queue leave it
+// in the order they entered it.
 type BlockedLines []blockedLine
 
 type blockedLine struct {

@@ -96,7 +96,7 @@ components arbitrate the same way.
 |---|---|
 | `ScanWindow(buf, window, visit)` | Visit the first `window` entries of a queue oldest first; `visit` takes, skips, or stops at each entry, and taken entries are removed. A window below one is FIFO. |
 | `LineHazard(ds, ms, numSets, blockSize, pid, addr, isWrite)` | Report, without changing state, whether an access must wait for an earlier access to its line: a read hit on a locked block, or a write hit on a block that is locked or has readers. |
-| `BlockedLines` | The lines whose accesses a scan has skipped, so that younger accesses to them keep their order. |
+| `BlockedLines` | The lines whose accesses a scan has skipped, so that younger accesses to them in the scanned queue stay behind the skipped ones. |
 | `TagBanks` | Spec record for tag lookup ports: number of banks, ports per bank per cycle, and the line-number-to-bank mapping (`modulo` with a shift, or selected `bits`). |
 | `TagPortState` | State record that counts the lookups each bank has started in the current cycle; `Acquire` takes a port. |
 | `QueueCapacity(configured, derived)` | The capacity of an arbitrated queue: the configured value, or the width-derived default when it is zero. |
