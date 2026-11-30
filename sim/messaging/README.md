@@ -108,6 +108,19 @@ the member slice and sums the traffic bytes. The receiver can inspect
 reply to each member or collect replies in another envelope. A direct
 connection transports both envelopes and ordinary messages in either direction.
 
+When returning the original group, set each reply member's `RspTo` to its
+request member's ID. After constructing the reply envelope, set
+`reply.RspTo = requestEnvelope.ID`. The constructor initially copies the first
+member's `RspTo`.
+
+For task tracing, the sender can start a `req_out` for the envelope and one
+for each member before sending. The envelope's message ID links its `req_out`
+to transport and buffer tasks for both the outgoing envelope and its grouped
+reply. Each member's message ID links that member's `req_out` to the ROB's
+corresponding `req_in`. End each member task when its reply arrives. End the
+envelope task when the grouped reply arrives, or after the last individual
+reply if the receiver replies separately.
+
 Declare roles in the protocol and bind ports to roles with a tag on the component's Ports field:
 
 ```go

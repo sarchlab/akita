@@ -7,15 +7,6 @@ sidebar_position: 7
 This guide covers all breaking changes between Akita V4 and V5. Each section
 explains the motivation, shows before/after code, and notes pitfalls.
 
-## Optional batched ROB requests
-
-An existing ROB can keep receiving ordinary memory requests. To issue several
-together, send `batchprotocol.New(s.NewID(), requests)` to its top port.
-Configure `NumReqPerCycle` and `BufferSize` to fit the largest batch.
-Set `BatchResponses` only if the upstream consumer accepts grouped replies.
-The downstream memory or address translator receives ordinary requests.
-See the [ROB protocol and timing](https://github.com/sarchlab/akita/tree/main/mem/rob).
-
 ## Construction, binding, and initialization
 
 Configure plain Spec structs first; changing a Spec before Build changes the
@@ -1491,3 +1482,12 @@ access must wait for migration or a usable mapping, reply `Blocked`,
 coordinate Hold and the required updates, then Release the access to
 translate again. See the
 [configuration example and protocol contracts](../../mem/vm/pagetablemmu/README.md).
+
+## Optional batched ROB requests
+
+An existing ROB can keep receiving ordinary memory requests. To issue several
+together, send `batchprotocol.New(s.NewID(), requests)` to its top port.
+Configure `NumReqPerCycle` and `BufferSize` to fit the largest batch.
+Set `BatchResponses` only if the upstream consumer accepts grouped replies.
+The downstream memory or address translator receives ordinary requests.
+See the [ROB protocol and timing](https://github.com/sarchlab/akita/blob/main/mem/rob/README.md).
