@@ -365,13 +365,47 @@ func TestDefaultStallIsNotEncoded(t *testing.T) {
 }
 
 func TestPipelineStallJSONRejectsBadSnapshots(t *testing.T) {
-	var p FastPipeline[int]
-	err := json.Unmarshal([]byte(`{"width":1,"num_stages":2,"freq":1000000000,"stall":"rigid","entries":[]}`), &p)
-	require.ErrorContains(t, err, "unsupported pipeline stall")
+	const header = `{"width":2,"num_stages":3,"freq":1000000000,`
 
-	err = json.Unmarshal([]byte(`{"width":2,"num_stages":3,"freq":1000000000,"stall":"global-stall",`+
-		`"entries":[{"lane":0,"progress":1,"item":1},{"lane":1,"progress":2,"item":2}]}`), &p)
-	require.ErrorContains(t, err, "ahead of an older entry")
+	for name, c := range map[string]struct {
+		stall, entries, want string
+	}{
+		"unknown stall": {
+			"rigid", `[]`, "unsupported pipeline stall",
+		},
+		"younger item ahead of an older one": {
+			"global-stall",
+			`[{"lane":0,"progress":1,"item":1},{"lane":1,"progress":2,"item":2}]`,
+			"ahead of an older entry",
+		},
+		"two items of one row in one lane": {
+			"global-stall",
+			`[{"lane":1,"progress":2,"item":1},{"lane":1,"progress":2,"item":2}]`,
+			"holds two items with progress 2",
+		},
+		"new item behind a ready one": {
+			"global-stall",
+			`[{"lane":0,"progress":3,"item":1},{"lane":0,"progress":0,"item":2}]`,
+			"has no progress",
+		},
+	} {
+		var p FastPipeline[int]
+		err := json.Unmarshal([]byte(header+`"stall":"`+c.stall+`","entries":`+c.entries+`}`), &p)
+		require.ErrorContains(t, err, c.want, name)
+		require.Zero(t, p.Size(), "%s: a rejected snapshot leaves the pipeline unchanged", name)
+	}
+
+	// The same entries are fine for lanes that work on their own, and a
+	// well-formed rigid snapshot loads.
+	for name, snapshot := range map[string]string{
+		"independent lanes, stacked in one lane": `"entries":[` +
+			`{"lane":1,"progress":2,"item":1},{"lane":1,"progress":2,"item":2}]}`,
+		"rigid, two rows": `"stall":"global-stall","entries":[` +
+			`{"lane":0,"progress":3,"item":1},{"lane":1,"progress":3,"item":2},{"lane":0,"progress":2,"item":3}]}`,
+	} {
+		var p FastPipeline[int]
+		require.NoError(t, json.Unmarshal([]byte(header+snapshot), &p), name)
+	}
 }
 
 // steppedStallPipeline is a cycle-by-cycle reference for the ordered stall

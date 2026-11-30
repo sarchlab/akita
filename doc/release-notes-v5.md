@@ -493,15 +493,17 @@ cycles.
   derived.
 
 Known limitation, with the default pipeline behavior only: the directory
-pipeline's lanes drain independently, so two requests that entered the
-pipeline in different cycles can leave it in the opposite order when the
-directory output queue is backed up. A younger read can then be issued before
-an older write to the same line and return the old data. This is existing
-behavior that does not depend on any new setting: it reproduces on the
-previous code when requests arrive on successive cycles. Tag banks spread a
-same-cycle burst over several cycles, so they make this pattern more likely.
-The arbitration windows keep same-line order only among the entries they see
-in their queue. The pipeline stall behaviors below remove the limitation.
+pipeline's lanes drain independently, so a request can leave it before an
+older request that is in another lane when the directory output queue is
+backed up. A younger read can then be issued before an older write to the same
+line and return the old data. This is existing behavior that does not depend
+on any new setting. It reproduces on the previous code, for example when a
+write and a read arrive on successive cycles behind an older request, or when
+they arrive together while an older request is still in the first lane. Tag
+banks start lookups that arrive together in different cycles, so they make
+this pattern more likely. The arbitration windows keep same-line order only
+among the entries they see in their queue. The pipeline stall behaviors below
+remove the limitation.
 
 `mem/cache` exports the shared pieces for custom caches: `ScanWindow`,
 `LineHazard`, `BlockedLines`, `TagBanks`, `TagPortState`, and `QueueCapacity`.

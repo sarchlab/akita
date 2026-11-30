@@ -231,7 +231,7 @@ the same values, and both default to the first one.
 
 | Value | Behavior when the output queue is backed up |
 |---|---|
-| `"lane-independent"` (default, also `""`) | The pipeline's lanes drain independently. Two requests that entered it in different cycles can leave it in the opposite order. |
+| `"lane-independent"` (default, also `""`) | The pipeline's lanes drain independently. A request can leave it before an older request that is in another lane. |
 | `"last-stage-blocking"` | Requests move inside their lanes in the same way, but leave the pipeline only in the order they entered it. |
 | `"global-stall"` | The pipeline is rigid: all requests in it move together. A cycle that ends with a ready request still in the pipeline stalls it; a stalled pipeline moves nothing and accepts nothing until every ready request has left. Requests leave in the order they entered. |
 
@@ -240,13 +240,25 @@ package README gives the exact rules under "Stall behavior". A stage with a
 latency of zero has no pipeline, so its setting has no effect.
 
 The order matters for the directory. With `"lane-independent"`, a younger
-read can leave the directory pipeline, and be issued, before an older write
-to the same line, and then returns the old data. It takes a directory
-pipeline of at least two lanes and two stages, a backed-up directory output
-queue, and requests that start their lookups in different cycles. This is
-how the cache behaved before the setting existed, and no other setting
-causes it. Tag banks make it more likely, because they spread a burst that
-arrives in one cycle over several cycles. A configuration that enables
+lookup can pass an older one whenever it becomes able to leave first in
+another lane. A younger read that is issued before an older write to the same
+line then returns the old data. It takes a directory pipeline of at least two
+lanes and two stages and a backed-up directory output queue. Two ways to get
+there:
+
+- A write and a read start their lookups on successive cycles behind an older
+  lookup. The write joins the older lookup's lane and the read takes the next
+  lane.
+- A write and a read start their lookups together while an older, unrelated
+  lookup is still in the first lane. The write queues behind it and the read
+  takes the next lane. When the older lookup leaves, the write cannot follow
+  it in the same cycle, but the read can leave.
+
+So starting two lookups together does not keep their order.
+
+This is how the cache behaved before the setting existed, and no other
+setting causes it. Tag banks make it more likely, because they start lookups
+that arrive together in different cycles. A configuration that enables
 `TagBanks` should therefore normally choose `"last-stage-blocking"` or
 `"global-stall"` for `DirPipelineStall`. The cache does not enforce that.
 The arbitration windows keep same-line order only among the entries they see

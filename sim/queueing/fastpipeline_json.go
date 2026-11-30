@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/sarchlab/akita/v5/sim/timing"
 )
@@ -67,14 +68,7 @@ func (p *FastPipeline[T]) UnmarshalJSON(data []byte) error {
 	}
 
 	counts := make(map[int]int, min(len(s.Entries), max(s.Width, 0)))
-	for i, e := range s.Entries {
-		// The items of a rigid pipeline move together, so none can have
-		// overtaken an older one.
-		if mode == stallGlobal && i > 0 && e.Progress > s.Entries[i-1].Progress {
-			return fmt.Errorf("fast pipeline: entry %d of a %s pipeline is ahead of an older entry",
-				i, PipelineStallGlobal)
-		}
-
+	for _, e := range s.Entries {
 		if e.Lane < 0 || e.Lane >= s.Width || e.Progress < 0 || e.Progress > s.NumStages {
 			return fmt.Errorf("fast pipeline: entry at lane %d with progress %d "+
 				"does not fit %d lanes and %d stages",
@@ -87,6 +81,12 @@ func (p *FastPipeline[T]) UnmarshalJSON(data []byte) error {
 		}
 	}
 
+	if mode == stallGlobal {
+		if err := validateRigidEntries(s.Entries, s.NumStages); err != nil {
+			return err
+		}
+	}
+
 	p.width = s.Width
 	p.numStages = s.NumStages
 	p.freq = s.Freq
@@ -95,6 +95,38 @@ func (p *FastPipeline[T]) UnmarshalJSON(data []byte) error {
 	p.paused = s.Paused
 	p.entries = s.Entries
 	p.laneScratch = nil
+
+	return nil
+}
+
+// validateRigidEntries checks what only a rigid pipeline guarantees. Its items
+// move together, so none is ahead of an older one, and the items with equal
+// progress were pushed in one cycle, into different lanes. A ready item stalls
+// the pipeline before the next push, so a pipeline whose oldest item is ready
+// holds no item that was just pushed.
+func validateRigidEntries[T any](entries []fastPipelineEntry[T], numStages int) error {
+	var row []int
+
+	for i, e := range entries {
+		if i > 0 && e.Progress > entries[i-1].Progress {
+			return fmt.Errorf("fast pipeline: entry %d of a %s pipeline is ahead of an older entry",
+				i, PipelineStallGlobal)
+		}
+
+		if i > 0 && e.Progress != entries[i-1].Progress {
+			row = row[:0]
+		}
+		if slices.Contains(row, e.Lane) {
+			return fmt.Errorf("fast pipeline: lane %d of a %s pipeline holds two items with progress %d",
+				e.Lane, PipelineStallGlobal, e.Progress)
+		}
+		row = append(row, e.Lane)
+
+		if e.Progress == 0 && entries[0].Progress == numStages {
+			return fmt.Errorf("fast pipeline: entry %d of a stalled %s pipeline has no progress",
+				i, PipelineStallGlobal)
+		}
+	}
 
 	return nil
 }

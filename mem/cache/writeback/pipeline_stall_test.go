@@ -1,6 +1,7 @@
 package writeback
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -33,18 +34,24 @@ func backedUpDirectorySpec() Spec {
 }
 
 // backUpDirectoryOutput fills the directory output queue behind a write to
-// line C that waits for an outstanding read of C, then sends a read of B, a
-// write to A, and a read of A, stagger cycles apart. With a stagger of one, or
-// with a tag bank that starts one lookup per cycle, the write shares a
-// pipeline lane with the read of B and the read of A has a lane of its own.
-func backUpDirectoryOutput(r *arbRig, stagger uint64) {
+// line C that waits for an outstanding read of C. It then sends a read of B
+// at cycle 106, a write to A writeDelay cycles later, and a read of A
+// readDelay cycles later.
+//
+// With independent lanes the read of A can leave the directory pipeline
+// before the write in two ways. With delays of one and two, the write joins
+// the lane of the read of B and the read of A takes the other lane. With
+// delays of one and one, the write and the read start their lookups together
+// behind the read of B: the write joins its lane, the read takes the other,
+// and when the read of B leaves, the write cannot follow in the same step.
+func backUpDirectoryOutput(r *arbRig, writeDelay, readDelay uint64) {
 	r.prime(lineA, lineB, lineC, lineD)
 	r.get(100, "readC", lineC)
 	r.put(100, "writeC", lineC, 0x22)
 	r.get(100, "readD", lineD)
 	r.get(106, "readB", lineB)
-	r.put(106+stagger, "writeA", lineA, 0x11)
-	r.get(106+2*stagger, "readA", lineA)
+	r.put(106+writeDelay, "writeA", lineA, 0x11)
+	r.get(106+readDelay, "readA", lineA)
 }
 
 // requireBackedUp checks, at a cycle when the write to C still waits, that the
@@ -61,28 +68,61 @@ func requireBackedUp(t *testing.T, r *arbRig, name string) {
 	})
 }
 
+// requireSplitLanes checks, at the same cycle, that the write to A waits in
+// the lane of the read of B and that the read of A has the other lane to
+// itself. That is the state in which independent lanes let the read leave
+// first; last-stage blocking moves items inside their lanes in the same way.
+func requireSplitLanes(t *testing.T, r *arbRig, name string) {
+	t.Helper()
+
+	r.at(114, func() {
+		s := &r.comp.State
+		lanes := map[string]int{}
+		for _, stage := range s.DirPipeline.Stages() {
+			trans := &s.Transactions[stage.Item]
+			id := trans.ReadMeta.ID
+			if trans.HasWrite {
+				id = trans.WriteMeta.ID
+			}
+			lanes[r.labels[id]] = stage.Lane
+		}
+		require.Equal(t, map[string]int{"readB": 0, "writeA": 0, "readA": 1}, lanes, name)
+	})
+}
+
 func TestOrderedDirectoryPipelineKeepsSameLineOrder(t *testing.T) {
+	oneLookupPerCycle := cache.TagBanks{NumBanks: 1, PortsPerBank: 1}
+
 	for _, stall := range orderedStalls {
 		for name, c := range map[string]struct {
-			stagger  uint64
-			tagBanks cache.TagBanks
+			writeDelay, readDelay uint64
+			tagBanks              cache.TagBanks
+			admitWindow           int
+			// splitLanes marks the cases in which, with independent lanes,
+			// the write shares a lane with the read of B and the read of A
+			// has a lane of its own.
+			splitLanes bool
 		}{
-			"arrivals on successive cycles":    {stagger: 1},
-			"burst spread by a one-port bank":  {tagBanks: cache.TagBanks{NumBanks: 1, PortsPerBank: 1}},
-			"both, with an admit window":       {stagger: 1, tagBanks: cache.TagBanks{NumBanks: 1, PortsPerBank: 1}},
-			"arrivals in one cycle (unspread)": {},
+			"lookups on successive cycles":                   {writeDelay: 1, readDelay: 2, splitLanes: true},
+			"write and read together behind an older lookup": {writeDelay: 1, readDelay: 1, splitLanes: true},
+			"burst spread by a one-port bank":                {tagBanks: oneLookupPerCycle},
+			"successive cycles, one-port bank, admit window 4": {
+				writeDelay: 1, readDelay: 2, tagBanks: oneLookupPerCycle, admitWindow: 4,
+			},
+			"arrivals in one cycle": {},
 		} {
 			name = string(stall) + ", " + name
 			spec := backedUpDirectorySpec()
 			spec.DirPipelineStall = stall
 			spec.TagBanks = c.tagBanks
-			if c.stagger == 1 && c.tagBanks.Enabled() {
-				spec.DirAdmitWindow = 4
-			}
+			spec.DirAdmitWindow = c.admitWindow
 
 			r := newArbRig(t, spec)
-			backUpDirectoryOutput(r, c.stagger)
+			backUpDirectoryOutput(r, c.writeDelay, c.readDelay)
 			requireBackedUp(t, r, name)
+			if c.splitLanes && stall == queueing.PipelineStallLastStageBlocking {
+				requireSplitLanes(t, r, name)
+			}
 			r.run()
 
 			res := r.results()
@@ -162,23 +202,31 @@ func TestPipelineStallsCompleteMixedWorkload(t *testing.T) {
 
 // TestPipelineStallsKeepWriteBufferDraining runs the eviction-behind-fills
 // sequence, which needs the bank to keep a way open for returning fills, with
-// every pair of pipeline stall behaviors.
+// every pair of pipeline stall behaviors, for a one-stage bank and for a
+// three-stage bank whose output window is spelled out as BankWidth.
 func TestPipelineStallsKeepWriteBufferDraining(t *testing.T) {
-	for _, dir := range allStalls {
-		for _, bank := range allStalls {
-			spec := DefaultSpec()
-			spec.Bottom.Destinations = []messaging.RemotePort{"Lower"}
-			spec.NumSets, spec.NumWays, spec.NumBanks = 8, 2, 1
-			spec.NumReqPerCycle, spec.DirectoryWidth, spec.BankWidth = 2, 2, 3
-			spec.DirLatency, spec.BankLatency = 2, 1
-			spec.NumMSHREntries, spec.MaxInFlightFetches = 16, 16
-			spec.MaxInFlightEvictions, spec.WriteBufferCapacity = 1, 1
-			spec.DirPipelineStall, spec.BankPipelineStall = dir, bank
+	for _, bankLatency := range []int{1, 3} {
+		for _, dir := range allStalls {
+			for _, bank := range allStalls {
+				spec := DefaultSpec()
+				spec.Bottom.Destinations = []messaging.RemotePort{"Lower"}
+				spec.NumSets, spec.NumWays, spec.NumBanks = 8, 2, 1
+				spec.NumReqPerCycle, spec.DirectoryWidth, spec.BankWidth = 2, 2, 3
+				spec.DirLatency, spec.BankLatency = 2, bankLatency
+				spec.NumMSHREntries, spec.MaxInFlightFetches = 16, 16
+				spec.MaxInFlightEvictions, spec.WriteBufferCapacity = 1, 1
+				spec.DirPipelineStall, spec.BankPipelineStall = dir, bank
+				if bankLatency > 1 {
+					spec.BankIssueWindow = spec.BankWidth
+				}
 
-			answered, total, drained := runEvictionBehindFills(t, spec)
+				run := runEvictionBehindFills(t, spec)
+				name := fmt.Sprintf("bank latency %d, directory %s, bank %s", bankLatency, dir, bank)
 
-			require.Equal(t, total, answered, "directory %s, bank %s: every request must be answered", dir, bank)
-			require.True(t, drained, "directory %s, bank %s: the cache must drain", dir, bank)
+				require.True(t, run.contended, "%s: an eviction must wait at the bank output before a fill", name)
+				require.Equal(t, run.total, run.answered, "%s: every request must be answered", name)
+				require.True(t, run.drained, "%s: the cache must drain", name)
+			}
 		}
 	}
 }
@@ -190,7 +238,7 @@ func TestPipelineStallSurvivesCheckpoint(t *testing.T) {
 		spec.DirPipelineStall, spec.BankPipelineStall = stall, stall
 
 		ref := newArbRig(t, spec)
-		backUpDirectoryOutput(ref, 1)
+		backUpDirectoryOutput(ref, 1, 2)
 		stop := timing.VTimeInPicoSec(114) * spec.Freq.Period()
 		require.NoError(t, ref.engine.RunUntil(stop))
 		require.NotZero(t, ref.comp.State.DirPipeline.Size(), "%s: requests wait in the pipeline", stall)

@@ -2,6 +2,7 @@ package writeback
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem"
@@ -664,20 +665,34 @@ func TestBankOutputSettingsKeepWriteBufferDraining(t *testing.T) {
 		spec.MaxInFlightEvictions, spec.WriteBufferCapacity = 1, 1
 		modify(&spec)
 
-		answered, total, drained := runEvictionBehindFills(t, spec)
+		run := runEvictionBehindFills(t, spec)
 
-		require.Equal(t, total, answered, "%s: every request must be answered", name)
-		require.True(t, drained, "%s: the cache must drain", name)
+		require.Equal(t, run.total, run.answered, "%s: every request must be answered", name)
+		require.True(t, run.drained, "%s: the cache must drain", name)
+		require.True(t, run.contended, "%s: an eviction must wait at the bank output before a fill", name)
 	}
+}
+
+// evictionRun is the outcome of runEvictionBehindFills.
+type evictionRun struct {
+	// answered and total count the requests answered and sent.
+	answered, total int
+	// drained reports that a Drain sent after the last answer was
+	// acknowledged.
+	drained bool
+	// contended reports that, at the end of some cycle, an eviction at the
+	// bank output had no room in the write buffer while a fetched line was
+	// behind it in the bank or waited to enter the bank.
+	contended bool
 }
 
 // runEvictionBehindFills drives the workload of
 // TestBankOutputSettingsKeepWriteBufferDraining. Lower memory answers every
 // request 80 cycles later, in order, and waits when the Bottom port is full.
-// It returns the number of requests answered and sent, and whether a Drain
-// sent after the last answer was acknowledged.
-func runEvictionBehindFills(t *testing.T, spec Spec) (answered, total int, drained bool) {
+func runEvictionBehindFills(t *testing.T, spec Spec) evictionRun {
 	t.Helper()
+
+	var run evictionRun
 
 	const horizon, lowerDelay = 1500, 80
 	r := newArbRig(t, spec)
@@ -695,9 +710,9 @@ func runEvictionBehindFills(t *testing.T, spec Spec) (answered, total int, drain
 	}
 
 	send := func(cycle uint64, write bool, addr uint64) {
-		total++
+		run.total++
 		if write {
-			r.put(cycle, "", addr, byte(total))
+			r.put(cycle, "", addr, byte(run.total))
 		} else {
 			r.get(cycle, "", addr)
 		}
@@ -725,12 +740,13 @@ func runEvictionBehindFills(t *testing.T, spec Spec) (answered, total int, drain
 			if _, ok := r.top.RetrieveOutgoing(); !ok {
 				break
 			}
-			answered++
+			run.answered++
 		}
 		if _, ok := r.ctrl.RetrieveOutgoing(); ok {
-			drained = true
+			run.drained = true
 		}
-		if answered == total && !drainSent {
+		run.contended = run.contended || evictionWaitsBeforeFill(&r.comp.State)
+		if run.answered == run.total && !drainSent {
 			drainSent = true
 			r.ctrl.Deliver(messaging.Msg{ID: r.sim.NewID(), Src: "Ctrl", Dst: r.ctrl.AsRemote(),
 				Payload: memcontrolprotocol.Req{Command: memcontrolprotocol.CmdDrain}})
@@ -759,7 +775,28 @@ func runEvictionBehindFills(t *testing.T, spec Spec) (answered, total int, drain
 	}
 	r.run()
 
-	return answered, total, drained
+	return run
+}
+
+// evictionWaitsBeforeFill reports whether bank 0 holds an eviction at its
+// output that has no room in the write buffer, together with a fetched line
+// that is in the bank or waits to enter it.
+func evictionWaitsBeforeFill(s *state) bool {
+	has := func(indices []int, actions ...action) bool {
+		return slices.ContainsFunc(indices, func(idx int) bool {
+			return slices.Contains(actions, s.Transactions[idx].Action)
+		})
+	}
+
+	inBank := s.BankPostPipelineBufs[0].Elements()
+	for _, stage := range s.BankPipelines[0].Stages() {
+		inBank = append(inBank, stage.Item)
+	}
+	inBank = append(inBank, s.WriteBufferToBankBufs[0].Elements()...)
+
+	return !s.WriteBufferBuf.CanPush() &&
+		has(s.BankPostPipelineBufs[0].Elements(), bankEvict, bankEvictAndFetch, bankEvictAndWrite) &&
+		has(inBank, bankWriteFetched)
 }
 
 func TestArbitratedQueueCapacities(t *testing.T) {
