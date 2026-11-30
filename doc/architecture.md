@@ -97,6 +97,14 @@ width. Cache request queues use request width and pipeline output queues use
 their respective pipeline widths; TLB output queues use lookup width. Caller-owned
 ports and architectural capacities (MSHR entries and buffered cache lines)
 remain configurable. Use NumSets, NumWays, and NumMSHREntries across Cache/TLB.
+A queue that a stage arbitrates out of order is architectural as well: its
+capacity bounds how many entries the arbiter can choose from. The cache directory
+and bank input and output queues are such arbitration windows, so each has a
+capacity setting that defaults to the width-derived size. The write-through and
+write-back caches expose the same tag-bank, arbitration-window, and
+queue-capacity settings, and the zero value of each keeps the previous
+behavior and timing: FIFO order, except that the write-back bank output keeps
+scanning its whole queue.
 Internal equations, derived lookup tables, and observations such as capacity
 from geometry remain allowed;
 DRAM timing equations and concrete Spec presets retain their existing meaning.

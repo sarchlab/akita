@@ -43,6 +43,45 @@ type Spec struct {
 	// cycle of their pipeline width; other stage queues use NumReqPerCycle.
 	DirectoryWidth int `json:"directory_width"`
 	BankWidth      int `json:"bank_width"`
+
+	// TagBanks limits the tag lookups that start per cycle, per tag bank. The
+	// zero value disables it.
+	TagBanks cache.TagBanks `json:"tag_banks"`
+
+	// DirAdmitWindow is the number of entries at the front of the directory
+	// input queue that may start their lookup out of order: a request passes
+	// older requests that wait for a tag lookup port. Zero and one are FIFO.
+	DirAdmitWindow int `json:"dir_admit_window"`
+
+	// DirIssueWindow is the number of entries at the front of the directory
+	// output queue that may be issued out of order: a request passes older
+	// requests that wait for an earlier access to their own cache line. Zero
+	// and one are FIFO.
+	DirIssueWindow int `json:"dir_issue_window"`
+
+	// BankAdmitWindow is accepted for symmetry with the write-back cache. No
+	// bank entry of this cache waits on its own, so it does not change timing.
+	BankAdmitWindow int `json:"bank_admit_window"`
+
+	// BankIssueWindow is accepted for symmetry with the write-back cache. No
+	// bank entry of this cache waits on its own, so it does not change timing.
+	BankIssueWindow int `json:"bank_issue_window"`
+
+	// DirAdmitQueueCapacity is the capacity of the directory input queue.
+	// Zero uses NumReqPerCycle.
+	DirAdmitQueueCapacity int `json:"dir_admit_queue_capacity"`
+
+	// DirIssueQueueCapacity is the capacity of the directory output queue.
+	// Zero uses DirectoryWidth.
+	DirIssueQueueCapacity int `json:"dir_issue_queue_capacity"`
+
+	// BankAdmitQueueCapacity is the capacity of each bank's input queue. Zero
+	// uses NumReqPerCycle.
+	BankAdmitQueueCapacity int `json:"bank_admit_queue_capacity"`
+
+	// BankIssueQueueCapacity is the capacity of each bank's output queue.
+	// Zero uses BankWidth.
+	BankIssueQueueCapacity int `json:"bank_issue_queue_capacity"`
 }
 
 // blockSize returns the size of a cache line, 2^Log2BlockSize bytes.
@@ -118,6 +157,9 @@ type state struct {
 	// DirStep is the directory pipeline's clock, in directory steps.
 	DirStep uint64 `json:"dir_step"`
 
+	// TagPorts counts the tag lookups started in the current cycle.
+	TagPorts cache.TagPortState `json:"tag_ports"`
+
 	IsPaused      bool                 `json:"is_paused"`
 	IsDraining    bool                 `json:"is_draining"`
 	CurrentCmdID  uint64               `json:"current_cmd_id"`
@@ -188,6 +230,10 @@ type transactionState struct {
 	// of the request's req_in task, opened when the transaction enters the
 	// directory pipeline and closed when it leaves the post-pipeline buffer.
 	DirPipelineTaskID uint64 `json:"dir_pipeline_task_id"`
+
+	// TagPortWaited records that the transaction has waited for a tag lookup
+	// port, so that the wait is reported once when its lookup starts.
+	TagPortWaited bool `json:"tag_port_waited"`
 
 	// BankTaskID is the ID of the pipeline subtask that records the
 	// transaction's traversal of the bank (data-array) pipeline — the bank

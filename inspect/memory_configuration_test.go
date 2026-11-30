@@ -40,6 +40,44 @@ func TestMemoryConfigurationSchema(t *testing.T) {
 	t.Log("inspector exposes DRAM/write-policy choices, five flat conversion fields, and addrtransprotocol roles")
 }
 
+func TestCacheArbitrationSchema(t *testing.T) {
+	definitions, errs := inspect.Inspect(inspect.Options{Dir: ".."},
+		"./mem/cache/writethrough", "./mem/cache/writeback")
+	require.Empty(t, errs)
+	require.Len(t, definitions, 2)
+
+	for _, definition := range definitions {
+		fields := map[string]schema.Field{}
+		for _, field := range definition.Spec {
+			fields[field.Name] = field
+		}
+
+		banks := fields["TagBanks"]
+		require.Equal(t, "tag_banks", banks.JSONName, definition.Name)
+		require.Len(t, banks.Fields, 5, definition.Name)
+		require.Equal(t, "mapping", banks.Fields[2].JSONName, definition.Name)
+		require.ElementsMatch(t, []string{"modulo", "bits"}, banks.Fields[2].Choices, definition.Name)
+
+		for name, jsonName := range map[string]string{
+			"DirAdmitWindow":         "dir_admit_window",
+			"DirIssueWindow":         "dir_issue_window",
+			"BankAdmitWindow":        "bank_admit_window",
+			"BankIssueWindow":        "bank_issue_window",
+			"DirAdmitQueueCapacity":  "dir_admit_queue_capacity",
+			"DirIssueQueueCapacity":  "dir_issue_queue_capacity",
+			"BankAdmitQueueCapacity": "bank_admit_queue_capacity",
+			"BankIssueQueueCapacity": "bank_issue_queue_capacity",
+		} {
+			field := fields[name]
+			require.Equal(t, jsonName, field.JSONName, "%s.%s", definition.Name, name)
+			require.EqualValues(t, 0, field.Default, "%s.%s defaults to today's behavior", definition.Name, name)
+			require.NotEmpty(t, field.Doc, "%s.%s", definition.Name, name)
+		}
+	}
+
+	t.Log("both caches expose the same documented tag-bank, window, and queue-capacity settings, all defaulting to zero")
+}
+
 func TestMMUCachePeerAddressesInSpec(t *testing.T) {
 	definitions, errs := inspect.Inspect(inspect.Options{Dir: ".."}, "./mem/vm/mmuCache")
 	require.Empty(t, errs)

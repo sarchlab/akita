@@ -1418,7 +1418,11 @@ migration is deferred until after the Akita v5 release and is not part of this P
   output queues use their respective pipeline widths. Remove internal queue
   capacity fields. The default writeback directory output queue changes from
   one to two entries. Architectural `WriteBufferCapacity` and `NumMSHREntries`
-  remain configurable.
+  remain configurable. The directory and bank input and output queues can be
+  resized with `DirAdmitQueueCapacity`, `DirIssueQueueCapacity`,
+  `BankAdmitQueueCapacity`, and `BankIssueQueueCapacity`; leave them at zero to
+  keep the width-derived sizes. A positive writeback `BankIssueQueueCapacity`
+  must be at least `BankWidth`.
 - Writeback `NumBanks` must be positive; zero or negative values are no longer
   treated as one bank.
 - TLB output queue capacity continues to equal `NumReqPerCycle` (default four).

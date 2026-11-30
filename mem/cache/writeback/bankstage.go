@@ -29,10 +29,23 @@ func (s *bankStage) Tick() (madeProgress bool) {
 
 	madeProgress = s.tickPipeline() || madeProgress
 
+	// The bank pipeline takes BankWidth transactions per cycle and then
+	// closes the bank to every input. A zero-latency bank has no pipeline to
+	// enforce that, so the entries that reach its post-pipeline buffer are
+	// counted here, whatever the capacity of that buffer.
+	postBuf := &s.cache.comp.State.BankPostPipelineBufs[s.bankID]
+	entered := 0
+
 	for i := 0; i < spec.NumReqPerCycle; i++ {
+		if spec.BankLatency == 0 && entered >= spec.BankWidth {
+			break
+		}
+
+		before := postBuf.Size()
 		if !s.pullFromBuf() {
 			break
 		}
+		entered += postBuf.Size() - before
 		madeProgress = true
 	}
 
@@ -75,16 +88,6 @@ func (s *bankStage) pullFromBuf() bool {
 		return true
 	}
 
-	// Do not jam the writeBufferBuffer
-	if !next.WriteBufferBuf.CanPush() {
-		return false
-	}
-
-	// Always reserve one lane for up-going transactions
-	if next.BankDownwardInflightTransCounts[s.bankID] >= s.pipelineWidth-1 {
-		return false
-	}
-
 	return s.pullFromDirBuffer(next, spec)
 }
 
@@ -99,18 +102,47 @@ func (s *bankStage) canAcceptIntoPipeline(cur state) bool {
 	return cur.BankPostPipelineBufs[s.bankID].CanPush()
 }
 
+// pullFromDirBuffer moves one transaction from the directory-to-bank buffer
+// into the bank, and reports whether it did.
+//
+// Two gates protect the way down to the write buffer: a full write buffer
+// must not be jammed, and one bank lane stays reserved for up-going
+// transactions. In FIFO order they hold back every transaction from the
+// directory. With a BankAdmitWindow above one they hold back only evictions
+// and fetches, and the read and write hits behind those within the window
+// pass them.
 func (s *bankStage) pullFromDirBuffer(next *state, spec Spec) bool {
-	dirBuf := &next.DirToBankBufs[s.bankID]
-	if dirBuf.Size() == 0 {
-		return false
-	}
+	downwardHeld := !next.WriteBufferBuf.CanPush() ||
+		next.BankDownwardInflightTransCounts[s.bankID] >= s.pipelineWidth-1
+	fifo := spec.BankAdmitWindow <= 1
+	pulled := false
 
-	transIdx, _ := dirBuf.Pop()
+	cache.ScanWindow(&next.DirToBankBufs[s.bankID], spec.BankAdmitWindow, func(_, transIdx int) cache.ScanVerdict {
+		if pulled {
+			return cache.ScanStop
+		}
+
+		if downwardHeld && (fifo || next.Transactions[transIdx].Action.goesDown()) {
+			return cache.ScanSkip
+		}
+
+		s.enterBank(next, spec, transIdx)
+		pulled = true
+
+		return cache.ScanTake
+	})
+
+	return pulled
+}
+
+// enterBank starts the bank visit of a transaction from the directory. A
+// plain fetch has no bank work and goes straight to the write buffer.
+func (s *bankStage) enterBank(next *state, spec Spec, transIdx int) {
 	t := &next.Transactions[transIdx]
 
 	if t.Action == writeBufferFetch {
 		next.WriteBufferBuf.Push(transIdx)
-		return true
+		return
 	}
 
 	s.acceptIntoPipeline(next, spec, transIdx)
@@ -120,8 +152,6 @@ func (s *bankStage) pullFromDirBuffer(next *state, spec Spec) bool {
 	case bankEvict, bankEvictAndFetch, bankEvictAndWrite:
 		next.BankDownwardInflightTransCounts[s.bankID]++
 	}
-
-	return true
 }
 
 func (s *bankStage) acceptIntoPipeline(next *state, spec Spec, transIdx int) {
@@ -167,36 +197,51 @@ func (s *bankStage) finishBank(trans *transactionState) {
 	}
 }
 
+// finalizeTrans completes the bank visit of one transaction that has left the
+// bank pipeline, and reports whether it did. An entry whose destination has no
+// room is passed over for a younger one, within BankIssueWindow entries or
+// the whole queue when the window is zero. The window is never narrower than
+// BankWidth, so the up to BankWidth-1 evictions in flight cannot hide a fill.
 func (s *bankStage) finalizeTrans() bool {
 	next := &s.cache.comp.State
 	postBuf := &next.BankPostPipelineBufs[s.bankID]
+	finalized := false
 
-	for i := 0; i < postBuf.Size(); i++ {
-		idx, _ := postBuf.PeekAt(i)
-		trans := &next.Transactions[idx]
-
-		done := false
-
-		switch trans.Action {
-		case bankReadHit:
-			done = s.finalizeReadHit(idx, trans)
-		case bankWriteHit:
-			done = s.finalizeWriteHit(idx, trans)
-		case bankWriteFetched:
-			done = s.finalizeBankWriteFetched(idx, trans)
-		case bankEvictAndFetch, bankEvictAndWrite, bankEvict:
-			done = s.finalizeBankEviction(idx, trans)
-		default:
-			panic("bank action not supported")
-		}
-
-		if done {
-			postBuf.PopAt(i)
-			return true
-		}
+	window := s.cache.comp.Spec.BankIssueWindow
+	if window == 0 {
+		window = postBuf.Size()
 	}
 
-	return false
+	cache.ScanWindow(postBuf, window, func(_, idx int) cache.ScanVerdict {
+		if finalized {
+			return cache.ScanStop
+		}
+
+		if !s.finalize(idx, &next.Transactions[idx]) {
+			return cache.ScanSkip
+		}
+
+		finalized = true
+
+		return cache.ScanTake
+	})
+
+	return finalized
+}
+
+func (s *bankStage) finalize(idx int, trans *transactionState) bool {
+	switch trans.Action {
+	case bankReadHit:
+		return s.finalizeReadHit(idx, trans)
+	case bankWriteHit:
+		return s.finalizeWriteHit(idx, trans)
+	case bankWriteFetched:
+		return s.finalizeBankWriteFetched(idx, trans)
+	case bankEvictAndFetch, bankEvictAndWrite, bankEvict:
+		return s.finalizeBankEviction(idx, trans)
+	default:
+		panic("bank action not supported")
+	}
 }
 
 func (s *bankStage) finalizeReadHit(transIdx int, trans *transactionState) bool {

@@ -45,20 +45,23 @@ func (s *state) Initialize(c *Comp) {
 	bankPipes := make([]queueing.FastPipeline[int], numBanks)
 	bankPostBufs := make([]queueing.Buffer[int], numBanks)
 	for i := 0; i < numBanks; i++ {
-		dirToBank[i] = queueing.MakeBuffer[int](spec.NumReqPerCycle)
+		dirToBank[i] = queueing.MakeBuffer[int](
+			cache.QueueCapacity(spec.BankAdmitQueueCapacity, spec.NumReqPerCycle))
 
 		wbToBank[i] = queueing.MakeBuffer[int](spec.NumReqPerCycle)
 
 		// A zero-latency stage bypasses its pipeline, which stays empty.
 		bankPipes[i] = queueing.MakeFastPipeline[int](
 			spec.BankWidth, max(spec.BankLatency, 1), spec.Freq, c)
-		bankPostBufs[i] = queueing.MakeBuffer[int](spec.BankWidth)
+		bankPostBufs[i] = queueing.MakeBuffer[int](
+			cache.QueueCapacity(spec.BankIssueQueueCapacity, spec.BankWidth))
 	}
 
 	initial := state{
 		CacheState:   int(cacheStateRunning),
 		EvictingList: make(map[uint64]bool),
-		DirStageBuf:  queueing.MakeBuffer[int](spec.NumReqPerCycle),
+		DirStageBuf: queueing.MakeBuffer[int](
+			cache.QueueCapacity(spec.DirAdmitQueueCapacity, spec.NumReqPerCycle)),
 
 		DirToBankBufs:         dirToBank,
 		WriteBufferToBankBufs: wbToBank,
@@ -68,7 +71,8 @@ func (s *state) Initialize(c *Comp) {
 
 		DirPipeline: queueing.MakeFastPipeline[int](
 			spec.DirectoryWidth, max(spec.DirLatency, 1), dirStepFreq, dirStepClock{comp: c}),
-		DirPostPipelineBuf: queueing.MakeBuffer[int](spec.DirectoryWidth),
+		DirPostPipelineBuf: queueing.MakeBuffer[int](
+			cache.QueueCapacity(spec.DirIssueQueueCapacity, spec.DirectoryWidth)),
 
 		BankPipelines:                   bankPipes,
 		BankPostPipelineBufs:            bankPostBufs,
@@ -147,6 +151,58 @@ func validateSpec(spec Spec) error {
 	if spec.BankWidth < 2 {
 		return fmt.Errorf("writeback: BankWidth must be at least 2 to reserve an upward lane")
 	}
+	if err := validateArbitration(spec); err != nil {
+		return err
+	}
 
 	return spec.Bottom.Validate()
+}
+
+func validateArbitration(spec Spec) error {
+	for _, setting := range []struct {
+		name  string
+		value int
+	}{
+		{"DirAdmitWindow", spec.DirAdmitWindow},
+		{"DirIssueWindow", spec.DirIssueWindow},
+		{"BankAdmitWindow", spec.BankAdmitWindow},
+		{"BankIssueWindow", spec.BankIssueWindow},
+		{"DirAdmitQueueCapacity", spec.DirAdmitQueueCapacity},
+		{"DirIssueQueueCapacity", spec.DirIssueQueueCapacity},
+		{"BankAdmitQueueCapacity", spec.BankAdmitQueueCapacity},
+		{"BankIssueQueueCapacity", spec.BankIssueQueueCapacity},
+	} {
+		if setting.value < 0 {
+			return fmt.Errorf("%s must not be negative", setting.name)
+		}
+	}
+
+	if err := validateBankOutput(spec); err != nil {
+		return err
+	}
+
+	return spec.TagBanks.Validate()
+}
+
+// validateBankOutput rejects a bank output queue or window that evictions
+// alone could fill. A narrower one can deadlock the cache: an eviction that
+// waits for write-buffer room hides the fills behind it, and the write buffer
+// only drains once those fills leave the bank.
+func validateBankOutput(spec Spec) error {
+	for _, setting := range []struct {
+		name  string
+		value int
+	}{
+		{"BankIssueWindow", spec.BankIssueWindow},
+		{"BankIssueQueueCapacity", spec.BankIssueQueueCapacity},
+	} {
+		if setting.value != 0 && setting.value < spec.BankWidth {
+			return fmt.Errorf("writeback: %s must be 0 or at least BankWidth (%d): "+
+				"the bank keeps up to BankWidth-1 evictions in flight, and a returning fill "+
+				"has to be visible and have a slot past them, otherwise the write buffer cannot drain",
+				setting.name, spec.BankWidth)
+		}
+	}
+
+	return nil
 }

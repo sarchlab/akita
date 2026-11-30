@@ -454,3 +454,56 @@ best effort: if it decodes, it is used; otherwise loading reports an error.
   payload, because it computes routes at Initialize.
 - Loading a checkpoint saved by an earlier release is best effort, like any
   checkpoint from a different executable.
+
+## Cache directory and bank arbitration (#635, #636)
+
+The write-through cache (all three write policies) and the write-back cache
+gain the same optional settings. Every zero value keeps the previous timing, and
+`DefaultSpec()` is unchanged, so existing configurations respond in the same
+cycles.
+
+- `TagBanks` models tag lookup ports. A lookup needs a port of the tag bank
+  that holds its line, and each bank starts `PortsPerBank` lookups per cycle.
+  Reads and writes both take a port. The bank is a function of the cache-line
+  number only: `modulo` with a `Shift`, or an explicit list of line-number
+  `Bits`. A request that waited for a port carries one `<cache>.tag_port`
+  hardware-resource milestone.
+- Four arbitration windows let a stage serve the oldest entry that can proceed
+  among the first N entries of a queue. `DirAdmitWindow` lets a request pass
+  requests that wait for a tag port. `DirIssueWindow` lets a request pass
+  requests that wait for an earlier access to their own cache line; accesses
+  to one line that are in the directory output queue keep their order there,
+  and every other reason to wait still stalls the queue. `BankAdmitWindow` lets write-back hits pass evictions and fetches
+  held by the write buffer or the reserved up-going lane. `BankIssueWindow`
+  bounds the write-back bank output scan, which looked at the whole queue
+  before and still does at zero. The write-through bank windows are accepted
+  but have nothing to pass.
+- A positive write-back `BankIssueWindow` or `BankIssueQueueCapacity` must be
+  at least `BankWidth`; smaller values are rejected. The bank keeps up to
+  `BankWidth - 1` evictions in flight, and a returning fill has to be visible
+  and have a slot past them, otherwise the write buffer cannot drain.
+- `DirAdmitQueueCapacity`, `DirIssueQueueCapacity`, `BankAdmitQueueCapacity`,
+  and `BankIssueQueueCapacity` size the four arbitrated queues. Zero keeps the
+  width-derived sizes. The capacity bounds how many entries a window can
+  see, so a window deeper than its queue sees no more entries. A write-back
+  `BankAdmitWindow` above one also changes which transactions the two
+  downward gates hold back, and that applies even to a one-entry queue.
+  These four are the exception to the earlier rule that internal queue
+  capacities are not configuration fields; the other internal queues stay
+  derived.
+
+Known limitation: the directory pipeline's lanes drain independently, so two
+requests that entered the pipeline in different cycles can leave it in the
+opposite order when the directory output queue is backed up. A younger read
+can then be issued before an older write to the same line and return the old
+data. This is existing behavior that does not depend on any new setting: it
+reproduces on the previous code when requests arrive on successive cycles. Tag
+banks spread a same-cycle burst over several cycles, so they make this pattern
+more likely. The arbitration windows keep same-line order only among the
+entries they see in their queue. Ordering modes for the pipeline are a
+separate follow-up change.
+
+`mem/cache` exports the shared pieces for custom caches: `ScanWindow`,
+`LineHazard`, `BlockedLines`, `TagBanks`, `TagPortState`, and `QueueCapacity`.
+Checkpoints from earlier builds load on a best-effort basis, as for any State
+change.

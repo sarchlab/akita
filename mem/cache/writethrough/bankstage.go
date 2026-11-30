@@ -1,6 +1,7 @@
 package writethrough
 
 import (
+	"github.com/sarchlab/akita/v5/mem/cache"
 	"github.com/sarchlab/akita/v5/sim/tasks"
 )
 
@@ -30,7 +31,8 @@ func (s *bankStage) Tick() bool {
 
 	madeProgress = s.tickPipeline() || madeProgress
 
-	for i := 0; i < s.numReqPerCycle; i++ {
+	budget := s.extractBudget()
+	for i := 0; i < budget; i++ {
 		if !s.extractFromBuf() {
 			break
 		}
@@ -38,6 +40,19 @@ func (s *bankStage) Tick() bool {
 	}
 
 	return madeProgress
+}
+
+// extractBudget returns how many transactions may enter the bank in a cycle.
+// The bank pipeline takes BankWidth transactions per cycle. A zero-latency
+// bank has no pipeline to enforce that, so the width bounds its admission
+// here, whatever the capacity of the post-pipeline buffer.
+func (s *bankStage) extractBudget() int {
+	spec := s.cache.comp.Spec
+	if spec.BankLatency == 0 {
+		return min(s.numReqPerCycle, spec.BankWidth)
+	}
+
+	return s.numReqPerCycle
 }
 
 func (s *bankStage) tickPipeline() bool {
@@ -48,22 +63,41 @@ func (s *bankStage) tickPipeline() bool {
 	return bankPipeline.DrainReady(bankPostBuf)
 }
 
+// extractFromBuf moves one transaction from the bank buffer into the bank
+// pipeline, and reports whether it did.
 func (s *bankStage) extractFromBuf() bool {
 	next := &s.cache.comp.State
-	bankBuf := &next.BankBufs[s.bankID]
+	extracted := false
 
-	if bankBuf.Size() == 0 {
-		return false
+	window := s.cache.comp.Spec.BankAdmitWindow
+
+	cache.ScanWindow(&next.BankBufs[s.bankID], window, func(_, transIdx int) cache.ScanVerdict {
+		if extracted || !s.pipelineHasRoom() {
+			return cache.ScanStop
+		}
+
+		s.enterPipeline(transIdx)
+		extracted = true
+
+		return cache.ScanTake
+	})
+
+	return extracted
+}
+
+// pipelineHasRoom reports whether the bank pipeline, or the post-pipeline
+// buffer that a zero-latency bank enters directly, can take a transaction.
+func (s *bankStage) pipelineHasRoom() bool {
+	next := &s.cache.comp.State
+	if s.cache.comp.Spec.BankLatency == 0 {
+		return next.BankPostBufs[s.bankID].CanPush()
 	}
 
-	bypass := s.cache.comp.Spec.BankLatency == 0
-	bankPipeline := &next.BankPipelines[s.bankID]
-	if bypass && !next.BankPostBufs[s.bankID].CanPush() ||
-		!bypass && !bankPipeline.CanPush() {
-		return false
-	}
+	return next.BankPipelines[s.bankID].CanPush()
+}
 
-	transIdx, _ := bankBuf.Pop()
+func (s *bankStage) enterPipeline(transIdx int) {
+	next := &s.cache.comp.State
 	trans := &next.Transactions[transIdx]
 
 	// Open the bank subtask: the transaction is entering the bank (data-array)
@@ -76,41 +110,50 @@ func (s *bankStage) extractFromBuf() bool {
 		What:     s.cache.comp.Name() + ".bank",
 	})
 
-	if bypass {
+	if s.cache.comp.Spec.BankLatency == 0 {
 		next.BankPostBufs[s.bankID].Push(transIdx)
 	} else {
-		bankPipeline.Push(transIdx)
+		next.BankPipelines[s.bankID].Push(transIdx)
 	}
-
-	return true
 }
 
+// finalizeTrans completes the bank access of one transaction that has left
+// the bank pipeline, and reports whether it did. A bank access never waits
+// for another resource once it has left the pipeline.
 func (s *bankStage) finalizeTrans() bool {
 	next := &s.cache.comp.State
-	bankPostBuf := &next.BankPostBufs[s.bankID]
+	finalized := false
 
-	if bankPostBuf.Size() == 0 {
-		return false
-	}
+	window := s.cache.comp.Spec.BankIssueWindow
 
-	transIdx, _ := bankPostBuf.Peek()
-	trans := &next.Transactions[transIdx]
+	cache.ScanWindow(&next.BankPostBufs[s.bankID], window, func(_, transIdx int) cache.ScanVerdict {
+		if finalized {
+			return cache.ScanStop
+		}
 
+		s.finalize(&next.Transactions[transIdx], transIdx)
+		finalized = true
+
+		return cache.ScanTake
+	})
+
+	return finalized
+}
+
+func (s *bankStage) finalize(trans *transactionState, transIdx int) {
 	switch trans.BankAction {
 	case bankActionReadHit:
-		return s.finalizeReadHitTrans(trans, transIdx)
+		s.finalizeReadHitTrans(trans)
 	case bankActionWrite:
-		return s.finalizeWriteTrans(trans, transIdx)
+		s.finalizeWriteTrans(trans)
 	case bankActionWriteFetched:
-		return s.finalizeWriteFetchedTrans(trans, transIdx)
+		s.finalizeWriteFetchedTrans(trans, transIdx)
 	default:
 		panic("cannot handle trans bank action")
 	}
 }
 
-func (s *bankStage) finalizeReadHitTrans(
-	trans *transactionState, transIdx int,
-) bool {
+func (s *bankStage) finalizeReadHitTrans(trans *transactionState) {
 	next := &s.cache.comp.State
 	nextBlock := &next.DirectoryState.Sets[trans.BlockSetID].Blocks[trans.BlockWayID]
 	blockSize := uint64(1 << s.cache.comp.Spec.Log2BlockSize)
@@ -124,17 +167,10 @@ func (s *bankStage) finalizeReadHitTrans(
 	trans.Data = data[offset : offset+trans.ReadAccessByteSize]
 	trans.Done = true
 
-	bankPostBuf := &next.BankPostBufs[s.bankID]
-	bankPostBuf.Pop()
-
 	s.finishBank(trans)
-
-	return true
 }
 
-func (s *bankStage) finalizeWriteTrans(
-	trans *transactionState, transIdx int,
-) bool {
+func (s *bankStage) finalizeWriteTrans(trans *transactionState) {
 	next := &s.cache.comp.State
 	nextBlock := &next.DirectoryState.Sets[trans.BlockSetID].Blocks[trans.BlockWayID]
 	blockSize := 1 << s.cache.comp.Spec.Log2BlockSize
@@ -154,22 +190,17 @@ func (s *bankStage) finalizeWriteTrans(
 	nextBlock.DirtyMask = trans.WriteDirtyMask
 	nextBlock.IsLocked = false
 
-	bankPostBuf := &next.BankPostBufs[s.bankID]
-	bankPostBuf.Pop()
-
 	trans.BankDone = true
 	s.finishBank(trans)
 
 	if !trans.Done && writeTransIsReady(trans) {
 		trans.Done = true
 	}
-
-	return true
 }
 
 func (s *bankStage) finalizeWriteFetchedTrans(
 	trans *transactionState, transIdx int,
-) bool {
+) {
 	next := &s.cache.comp.State
 	nextBlock := &next.DirectoryState.Sets[trans.BlockSetID].Blocks[trans.BlockWayID]
 
@@ -177,9 +208,6 @@ func (s *bankStage) finalizeWriteFetchedTrans(
 
 	nextBlock.DirtyMask = trans.WriteFetchedDirtyMask
 	nextBlock.IsLocked = false
-
-	bankPostBuf := &next.BankPostBufs[s.bankID]
-	bankPostBuf.Pop()
 
 	s.finishBank(trans)
 
@@ -194,7 +222,8 @@ func (s *bankStage) finalizeWriteFetchedTrans(
 		offset := trans.ReadAddress - nextBlock.Tag
 		trans.Data = trans.Data[offset : offset+trans.ReadAccessByteSize]
 		trans.Done = true
-		return true
+
+		return
 	}
 
 	// Write fetcher (partial-line write miss): wait for its own
@@ -203,8 +232,6 @@ func (s *bankStage) finalizeWriteFetchedTrans(
 	if !trans.Done && writeTransIsReady(trans) {
 		trans.Done = true
 	}
-
-	return true
 }
 
 func (s *bankStage) completeMSHRFillWaiters(fetcherIdx int) {

@@ -40,7 +40,8 @@ func (s *state) Initialize(c *Comp) {
 
 	bankBufs := make([]queueing.Buffer[int], spec.NumBanks)
 	for i := 0; i < spec.NumBanks; i++ {
-		bankBufs[i] = queueing.MakeBuffer[int](spec.NumReqPerCycle)
+		bankBufs[i] = queueing.MakeBuffer[int](
+			cache.QueueCapacity(spec.BankAdmitQueueCapacity, spec.NumReqPerCycle))
 	}
 
 	// A zero-latency stage bypasses its pipeline, which stays empty.
@@ -55,11 +56,13 @@ func (s *state) Initialize(c *Comp) {
 
 	bankPostBufs := make([]queueing.Buffer[int], spec.NumBanks)
 	for i := 0; i < spec.NumBanks; i++ {
-		bankPostBufs[i] = queueing.MakeBuffer[int](spec.BankWidth)
+		bankPostBufs[i] = queueing.MakeBuffer[int](
+			cache.QueueCapacity(spec.BankIssueQueueCapacity, spec.BankWidth))
 	}
 
 	initial := state{
-		DirBuf: queueing.MakeBuffer[int](spec.NumReqPerCycle),
+		DirBuf: queueing.MakeBuffer[int](
+			cache.QueueCapacity(spec.DirAdmitQueueCapacity, spec.NumReqPerCycle)),
 
 		BankBufs: bankBufs,
 		DirPipeline: queueing.MakeFastPipeline[int](
@@ -68,7 +71,8 @@ func (s *state) Initialize(c *Comp) {
 			dirStepFreq,
 			dirStepClock{comp: c}),
 
-		DirPostBuf: queueing.MakeBuffer[int](spec.DirectoryWidth),
+		DirPostBuf: queueing.MakeBuffer[int](
+			cache.QueueCapacity(spec.DirIssueQueueCapacity, spec.DirectoryWidth)),
 
 		BankPipelines: bankPipelines,
 		BankPostBufs:  bankPostBufs,
@@ -138,6 +142,31 @@ func validateSpec(spec Spec) error {
 	if spec.DirectoryWidth <= 0 || spec.BankWidth <= 0 {
 		return fmt.Errorf("pipeline widths must be positive")
 	}
+	if err := validateArbitration(spec); err != nil {
+		return err
+	}
 
 	return spec.Bottom.Validate()
+}
+
+func validateArbitration(spec Spec) error {
+	for _, setting := range []struct {
+		name  string
+		value int
+	}{
+		{"DirAdmitWindow", spec.DirAdmitWindow},
+		{"DirIssueWindow", spec.DirIssueWindow},
+		{"BankAdmitWindow", spec.BankAdmitWindow},
+		{"BankIssueWindow", spec.BankIssueWindow},
+		{"DirAdmitQueueCapacity", spec.DirAdmitQueueCapacity},
+		{"DirIssueQueueCapacity", spec.DirIssueQueueCapacity},
+		{"BankAdmitQueueCapacity", spec.BankAdmitQueueCapacity},
+		{"BankIssueQueueCapacity", spec.BankIssueQueueCapacity},
+	} {
+		if setting.value < 0 {
+			return fmt.Errorf("%s must not be negative", setting.name)
+		}
+	}
+
+	return spec.TagBanks.Validate()
 }

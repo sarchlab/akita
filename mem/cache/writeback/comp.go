@@ -46,6 +46,54 @@ type Spec struct {
 	// cycle of their pipeline width; other stage queues use NumReqPerCycle.
 	DirectoryWidth int `json:"directory_width"`
 	BankWidth      int `json:"bank_width"`
+
+	// TagBanks limits the tag lookups that start per cycle, per tag bank. The
+	// zero value disables it.
+	TagBanks cache.TagBanks `json:"tag_banks"`
+
+	// DirAdmitWindow is the number of entries at the front of the directory
+	// input queue that may start their lookup out of order: a request passes
+	// older requests that wait for a tag lookup port. Zero and one are FIFO.
+	DirAdmitWindow int `json:"dir_admit_window"`
+
+	// DirIssueWindow is the number of entries at the front of the directory
+	// output queue that may be issued out of order: a request passes older
+	// requests that wait for an earlier access to their own cache line. Zero
+	// and one are FIFO.
+	DirIssueWindow int `json:"dir_issue_window"`
+
+	// BankAdmitWindow is the number of entries at the front of a bank's
+	// directory-side input queue that may enter the bank out of order: a read
+	// or write hit passes evictions and fetches that the write buffer or the
+	// reserved up-going lane holds back. Zero and one are FIFO, where those
+	// two gates hold back every entry.
+	BankAdmitWindow int `json:"bank_admit_window"`
+
+	// BankIssueWindow is the number of entries at the front of a bank's output
+	// queue that the bank looks at to pass an entry whose destination has no
+	// room. Zero looks at the whole queue. A positive value must be at least
+	// BankWidth: the bank keeps up to BankWidth-1 evictions in flight, and a
+	// returning fill has to be visible past them, otherwise the write buffer
+	// cannot drain.
+	BankIssueWindow int `json:"bank_issue_window"`
+
+	// DirAdmitQueueCapacity is the capacity of the directory input queue.
+	// Zero uses NumReqPerCycle.
+	DirAdmitQueueCapacity int `json:"dir_admit_queue_capacity"`
+
+	// DirIssueQueueCapacity is the capacity of the directory output queue.
+	// Zero uses DirectoryWidth.
+	DirIssueQueueCapacity int `json:"dir_issue_queue_capacity"`
+
+	// BankAdmitQueueCapacity is the capacity of each bank's directory-side
+	// input queue. Zero uses NumReqPerCycle.
+	BankAdmitQueueCapacity int `json:"bank_admit_queue_capacity"`
+
+	// BankIssueQueueCapacity is the capacity of each bank's output queue.
+	// Zero uses BankWidth. A positive value must be at least BankWidth, so
+	// that a returning fill has a slot past the up to BankWidth-1 evictions
+	// the bank keeps in flight.
+	BankIssueQueueCapacity int `json:"bank_issue_queue_capacity"`
 }
 
 // ByteSize reports the capacity implied by the configured geometry.
@@ -109,6 +157,8 @@ type state struct {
 	DirPostPipelineBuf queueing.Buffer[int]       `json:"dir_post_pipeline_buf"`
 	// DirStep is the directory pipeline's clock, in directory steps.
 	DirStep uint64 `json:"dir_step"`
+	// TagPorts counts the tag lookups started in the current cycle.
+	TagPorts cache.TagPortState `json:"tag_ports"`
 
 	// Bank pipeline + post-buf + counters
 	BankPipelines                   []queueing.FastPipeline[int] `json:"bank_pipelines"`
@@ -243,6 +293,17 @@ const (
 	writeBufferFlush
 )
 
+// goesDown reports whether a bank input with this action heads for the write
+// buffer (an eviction or a fetch) instead of answering the request.
+func (a action) goesDown() bool {
+	switch a {
+	case bankEvict, bankEvictAndWrite, bankEvictAndFetch, writeBufferFetch:
+		return true
+	default:
+		return false
+	}
+}
+
 // transactionState is the canonical runtime transaction type.
 // All fields are flat and directly JSON-serializable.
 type transactionState struct {
@@ -311,6 +372,10 @@ type transactionState struct {
 	// directory post-pipeline buffer, so the retrieve->directory latency gap is
 	// attributed to a pipeline subtask.
 	DirPipelinePID uint64 `json:"dir_pipeline_pid"`
+
+	// TagPortWaited records that the transaction has waited for a tag lookup
+	// port, so that the wait is reported once when its lookup starts.
+	TagPortWaited bool `json:"tag_port_waited"`
 
 	// BankPID is the tracing task ID of the bank (data-array) pipeline subtask
 	// (a child of the request's req_in). It is set when the transaction is

@@ -57,13 +57,13 @@ func (d *directory) handleWriteHit(
 func (d *directory) handleWriteMiss(
 	trans *transactionState,
 	postCoalesceIdx int,
-) bool {
+) issueOutcome {
 	policy := d.cache.comp.Spec.writePolicy()
 	switch policy {
 	case WritePolicyWriteAround:
-		return d.writearoundWriteMiss(trans, postCoalesceIdx)
+		return issuedIf(d.writearoundWriteMiss(trans, postCoalesceIdx))
 	case WritePolicyWriteEvict:
-		return d.writeevictWriteMiss(trans, postCoalesceIdx)
+		return issuedIf(d.writeevictWriteMiss(trans, postCoalesceIdx))
 	case WritePolicyWriteThrough:
 		return d.writethroughWriteMiss(trans, postCoalesceIdx)
 	default:
@@ -119,9 +119,6 @@ func (d *directory) writearoundWriteHit(
 		What:   "write-hit",
 	})
 
-	dirPostBuf := &next.DirPostBuf
-	dirPostBuf.Pop()
-
 	return true
 }
 
@@ -134,10 +131,6 @@ func (d *directory) writearoundWriteMiss(
 			TaskID: trans.RecvTaskID,
 			What:   "write-miss",
 		})
-
-		next := &d.cache.comp.State
-		dirPostBuf := &next.DirPostBuf
-		dirPostBuf.Pop()
 
 		return true
 	}
@@ -178,9 +171,6 @@ func (d *directory) writeevictWriteHit(
 		What:   "write-hit",
 	})
 
-	dirPostBuf := &next.DirPostBuf
-	dirPostBuf.Pop()
-
 	return true
 }
 
@@ -193,10 +183,6 @@ func (d *directory) writeevictWriteMiss(
 			TaskID: trans.RecvTaskID,
 			What:   "write-miss",
 		})
-
-		next := &d.cache.comp.State
-		dirPostBuf := &next.DirPostBuf
-		dirPostBuf.Pop()
 
 		return true
 	}
@@ -224,8 +210,7 @@ func (d *directory) writethroughWriteHit(
 }
 
 // writethroughInstallLine installs the write's line into (setID, wayID) and
-// dispatches the bank write, popping the directory post-buffer on success. It
-// emits no hit/miss tag: the caller owns that, because the same install backs
+// dispatches the bank write. It emits no hit/miss tag: the caller owns that, because the same install backs
 // both a genuine write hit and the full-line write-miss fast path (which
 // allocates a victim way and writes it as if hit). Returns false without
 // mutating state when the block is busy, the bank buffer is full, or the
@@ -271,16 +256,13 @@ func (d *directory) writethroughInstallLine(
 
 	bankBuf.Push(postCoalesceIdx)
 
-	dirPostBuf := &next.DirPostBuf
-	dirPostBuf.Pop()
-
 	return true
 }
 
 func (d *directory) writethroughWriteMiss(
 	trans *transactionState,
 	postCoalesceIdx int,
-) bool {
+) issueOutcome {
 	if d.writethroughIsPartialWrite(trans) {
 		return d.writethroughPartialWriteMiss(trans, postCoalesceIdx)
 	}
@@ -293,7 +275,7 @@ func (d *directory) writethroughWriteMiss(
 		})
 	}
 
-	return ok
+	return issuedIf(ok)
 }
 
 func (d *directory) writethroughIsPartialWrite(
@@ -315,10 +297,14 @@ func (d *directory) writethroughIsPartialWrite(
 	return false
 }
 
+// writethroughPartialWriteMiss writes a partial line through to lower memory
+// and fetches the line to merge the write into. The two requests need a slot
+// of the Bottom port each. When only the write-through finds one, the
+// transaction has started but stays in the directory stage for its fetch.
 func (d *directory) writethroughPartialWriteMiss(
 	trans *transactionState,
 	postCoalesceIdx int,
-) bool {
+) issueOutcome {
 	addr := trans.WriteAddress
 	spec := d.cache.comp.Spec
 	blockSize := uint64(1 << spec.Log2BlockSize)
@@ -328,40 +314,38 @@ func (d *directory) writethroughPartialWriteMiss(
 	next := &d.cache.comp.State
 
 	if cache.MSHRIsFull(&next.MSHRState, spec.NumMSHREntries) {
-		return false
+		return issueBlocked
 	}
 
 	victimSetID, victimWayID := cache.DirectoryFindVictim(
 		&next.DirectoryState, spec.NumSets, int(blockSize), cacheLineID)
 	victim := &next.DirectoryState.Sets[victimSetID].Blocks[victimWayID]
 	if victim.ReadCount > 0 || victim.IsLocked {
-		return false
+		return issueBlocked
 	}
 
-	sentThisCycle := false
+	onFetchFailure := issueBlocked
 
 	if !trans.HasWriteToBottom {
 		ok := d.writeBottom(trans)
 		if !ok {
-			return false
+			return issueBlocked
 		}
 
-		sentThisCycle = true
+		onFetchFailure = issueStarted
 	}
 
 	ok := d.fetchFromBottom(trans, victimSetID, victimWayID, postCoalesceIdx)
 	if !ok {
-		return sentThisCycle
+		return onFetchFailure
 	}
 
-	dirPostBuf := &next.DirPostBuf
-	dirPostBuf.Pop()
 	d.cache.comp.TaskTracker().AddTag(tasks.Tag{
 		TaskID: trans.RecvTaskID,
 		What:   "write-miss",
 	})
 
-	return true
+	return issueDone
 }
 
 func (d *directory) writethroughFullLineWriteMiss(

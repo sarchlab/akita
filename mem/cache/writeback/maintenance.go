@@ -92,7 +92,7 @@ func (ds *directoryStage) processMaintenanceLookup(t *transactionState) {
 			s.FlusherBlockToEvictRefs = append(s.FlusherBlockToEvictRefs, blockRef{SetID: block.SetID, WayID: block.WayID})
 		}
 	})
-	ds.popDirPostBuf()
+	ds.endDirPipeline(t)
 	t.Removed = true
 	op.LookupsInFlight--
 }
