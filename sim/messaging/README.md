@@ -98,6 +98,16 @@ port buffers, or another payload. A nil payload omits both `type` and `payload`.
 The checkpoint shape is a readable object with routing fields, `type`, and
 `payload`.
 
+### Sending a batch
+
+Use `batchprotocol.New(s.NewID(), members)` to put an ordered, nonempty slice
+of messages into one transport slot. Members share a source and destination;
+each retains its ID, payload and response correlation. The constructor copies
+the member slice and sums the traffic bytes. The receiver can inspect
+`msg.Payload.(batchprotocol.BatchMessage).Members`. It decides whether to
+reply to each member or collect replies in another envelope. A direct
+connection transports both envelopes and ordinary messages in either direction.
+
 Declare roles in the protocol and bind ports to roles with a tag on the component's Ports field:
 
 ```go

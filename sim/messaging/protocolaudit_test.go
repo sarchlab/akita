@@ -15,6 +15,7 @@ import (
 	_ "github.com/sarchlab/akita/v5/mem/vm/pagetableprotocol"
 	_ "github.com/sarchlab/akita/v5/noc/packetization"
 	"github.com/sarchlab/akita/v5/sim/messaging"
+	_ "github.com/sarchlab/akita/v5/sim/messaging/batchprotocol"
 	"golang.org/x/tools/go/packages"
 )
 

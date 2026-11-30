@@ -14,5 +14,8 @@ func DefaultSpec() Spec {
 }
 
 func (m *middlewares) Initialize(c *Comp) {
+	if c.Spec.NumReqPerCycle <= 0 || c.Spec.BufferSize <= 0 {
+		panic("rob: NumReqPerCycle and BufferSize must be positive")
+	}
 	*m = middlewares{Pipeline: &middleware{comp: c}}
 }

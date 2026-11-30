@@ -26,6 +26,13 @@
       "default": 4
     },
     {
+      "name": "BatchResponses",
+      "json_name": "batch_responses",
+      "type": "bool",
+      "doc": "BatchResponses returns replies to a batched request in one envelope.\nOrdinary requests always receive ordinary responses.",
+      "default": false
+    },
+    {
       "name": "Bottom",
       "json_name": "bottom",
       "type": "github.com/sarchlab/akita/v5/sim/messaging.RemotePort",
@@ -39,6 +46,10 @@
       "roles": [
         {
           "protocol": "github.com/sarchlab/akita/v5/mem/memprotocol",
+          "role": "responder"
+        },
+        {
+          "protocol": "github.com/sarchlab/akita/v5/sim/messaging/batchprotocol",
           "role": "responder"
         }
       ]
