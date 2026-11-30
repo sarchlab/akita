@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sarchlab/akita/v5/internal/tracingtest"
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim"
@@ -12,12 +13,13 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/akita/v5/sim/modeling"
 	"github.com/sarchlab/akita/v5/sim/modeling/modelingtest"
+	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/stretchr/testify/require"
 )
 
 func batchROB(t *testing.T, capacity, bottomWidth int, groupedReplies bool) (*sim.Simulation, *Comp) {
 	t.Helper()
-	s := sim.MakeBuilder().Build()
+	s := sim.MakeBuilder().WithTaskTracking().Build()
 	t.Cleanup(func() { require.NoError(t, s.Terminate()) })
 	spec := DefaultSpec()
 	spec.BufferSize = capacity
@@ -234,12 +236,39 @@ func TestDefaultRetiresReadyBatchPrefix(t *testing.T) {
 	require.IsType(t, memprotocol.WriteDoneRsp{}, got.Payload)
 }
 
+type batchSender struct{}
+
+func (batchSender) Name() string { return "CU" }
+
 func TestResetDropsUnissuedBatchMembers(t *testing.T) {
 	_, c := batchROB(t, 4, 1, true)
-	c.Ports.Top.Deliver(batch(c, 1, 2, 3))
+	tracker := c.TaskTracker()
+	rec := &tracingtest.LeakRecorder{}
+	tracker.Subscribe(rec, c)
+	group := batch(c, 1, 2, 3)
+	members := group.Payload.(batchprotocol.BatchMessage).Members
+	sent := make(map[uint64]uint64)
+	for _, member := range members {
+		sent[member.ID] = tracker.StartReqOut(batchSender{}, member, 0)
+	}
+	c.Ports.Top.Deliver(group)
 	modelingtest.Tick(c)
 	issued := take(t, c.Ports.Bottom)
 	require.Len(t, c.State.Pending, 2)
+	open := rec.OpenTasks()
+	require.Len(t, open, len(members)+1, "one req_in per member and one issued req_out")
+	byMessage := make(map[uint64]tasks.Task)
+	for _, task := range open {
+		byMessage[task.MsgID] = task
+	}
+	for _, member := range members {
+		task := byMessage[member.ID]
+		require.Equal(t, tasks.KindReqIn, task.Kind)
+		require.Equal(t, sent[member.ID], task.ParentID)
+	}
+	shadow := byMessage[issued.ID]
+	require.Equal(t, tasks.KindReqOut, shadow.Kind)
+	require.Equal(t, byMessage[members[0].ID].ID, shadow.ParentID)
 	reset := messaging.Msg{ID: c.NewID(), Src: "CP", Dst: c.Ports.Control.AsRemote(),
 		Payload: memcontrolprotocol.Req{Command: memcontrolprotocol.CmdReset}}
 	c.Ports.Control.Deliver(reset)
@@ -247,6 +276,10 @@ func TestResetDropsUnissuedBatchMembers(t *testing.T) {
 	answer(c, issued)
 	modelingtest.Tick(c)
 	require.Equal(t, reset.ID, take(t, c.Ports.Control).RspTo)
+	require.Empty(t, rec.OpenTasks(), "Reset must end all four ROB tasks")
+	for _, taskID := range sent {
+		tracker.EndReqOut(taskID)
+	}
 	require.Empty(t, c.State.Transactions)
 	require.Empty(t, c.State.Pending)
 	require.Zero(t, c.Ports.Bottom.OutgoingBuf().Size())

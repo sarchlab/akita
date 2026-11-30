@@ -23,7 +23,8 @@ type BatchMessage struct {
 	Members []messaging.Msg `json:"members"`
 }
 
-// New wraps a nonempty group addressed to the same hop. Pass a fresh message ID.
+// New wraps a nonempty group addressed to the same hop. Supply a unique message ID
+// for every member and a distinct, fresh ID for the envelope.
 // The first member supplies the route and default response correlation. A receiver
 // returning a grouped reply can set RspTo to the original envelope's ID.
 func New(id uint64, members []messaging.Msg) messaging.Msg {

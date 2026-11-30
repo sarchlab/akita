@@ -14,6 +14,7 @@ downstream replies, and then admits and issues requests. Each data stage has
 a budget of `NumReqPerCycle` entries per tick. Newly admitted requests may
 issue that tick. A reply recorded this tick can retire on the next tick.
 
+Both `NumReqPerCycle` and `BufferSize` must be positive.
 The top port accepts ordinary reads and writes and envelopes built with
 `batchprotocol.New`. One envelope occupies one port slot. Admission reserves
 one ROB entry per member and requires room and admission budget for the
