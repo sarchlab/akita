@@ -43,6 +43,17 @@ type fastPipelineEntry[T any] struct {
 // one stage, so stage 0 of a full lane can accept in that cycle. Each lane
 // delivers at most one item and accepts at most one item per cycle.
 //
+// The paragraphs above describe PipelineStallLaneIndependent, the default. A
+// pipeline made with MakeFastPipelineWithStall can instead keep the order in
+// which items were pushed. With PipelineStallLastStageBlocking, items move
+// inside their lanes in the same way, but an item leaves only after every
+// older item has left. With PipelineStallGlobal the pipeline is rigid: all
+// items move together, a cycle that ends with a ready item still in place
+// stalls the pipeline, and a stalled pipeline moves no item and accepts no new
+// one until every ready item has left. The ready items may leave over several
+// cycles. All three behave alike while the consumer takes every item in the
+// cycle it becomes ready, and none does per-cycle work.
+//
 // FastPipeline is not synchronized. Embed it by value in component state and
 // use it through a pointer; copies share storage. The clock is not serialized:
 // a decoded pipeline must get one from BindClock before it is used.
@@ -50,6 +61,8 @@ type FastPipeline[T any] struct {
 	width     int
 	numStages int
 	freq      timing.Freq
+	// stall is how the pipeline reacts to ready items that stay in place.
+	stall stallMode
 	// clock is the read-only time source, bound at runtime.
 	clock timing.TimeTeller
 	// cycle is the last cycle all entries were synchronized to.
@@ -71,6 +84,19 @@ type FastPipeline[T any] struct {
 func MakeFastPipeline[T any](
 	width, numStages int, freq timing.Freq, clock timing.TimeTeller,
 ) FastPipeline[T] {
+	return MakeFastPipelineWithStall[T](width, numStages, freq, clock, PipelineStallLaneIndependent)
+}
+
+// MakeFastPipelineWithStall creates a pipeline as MakeFastPipeline does, with
+// the given behavior under backpressure. stall must be valid; an empty stall
+// is PipelineStallLaneIndependent.
+func MakeFastPipelineWithStall[T any](
+	width, numStages int, freq timing.Freq, clock timing.TimeTeller, stall PipelineStall,
+) FastPipeline[T] {
+	mode, err := stall.mode()
+	if err != nil {
+		panic("fast pipeline: " + err.Error())
+	}
 	if numStages < 1 {
 		panic("fast pipeline must have at least one stage")
 	}
@@ -81,7 +107,16 @@ func MakeFastPipeline[T any](
 		panic("fast pipeline must have a clock")
 	}
 
-	return FastPipeline[T]{width: width, numStages: numStages, freq: freq, clock: clock}
+	return FastPipeline[T]{width: width, numStages: numStages, freq: freq, stall: mode, clock: clock}
+}
+
+// Stall returns the pipeline's behavior under backpressure.
+func (p *FastPipeline[T]) Stall() PipelineStall {
+	if p.stall == stallLaneIndependent {
+		return PipelineStallLaneIndependent
+	}
+
+	return p.stall.name()
 }
 
 // hasPicosecondPeriod reports whether freq has a nonzero period in whole
@@ -159,10 +194,24 @@ func (p *FastPipeline[T]) advance(elapsed uint64) {
 	}
 
 	p.cycle += elapsed
+	moved := p.moved(elapsed)
 	for i := range p.entries {
 		e := &p.entries[i]
-		e.Progress = p.progressAfter(e, elapsed)
+		e.Progress = p.progressAfter(e, moved)
 	}
+}
+
+// moved returns how many of the next elapsed cycles move the items. Lanes
+// that work on their own count every cycle. A rigid pipeline moves until its
+// oldest item is ready and then stalls: nothing can take that item during
+// cycles that the pipeline only catches up on. The oldest item is the first
+// to be ready, because all items of a rigid pipeline move together.
+func (p *FastPipeline[T]) moved(elapsed uint64) uint64 {
+	if p.stall != stallGlobal || len(p.entries) == 0 {
+		return elapsed
+	}
+
+	return min(elapsed, uint64(p.numStages-p.entries[0].Progress))
 }
 
 // Pause stops item progress at the end of the previous cycle, so the current
@@ -191,7 +240,8 @@ func (p *FastPipeline[T]) Resume() {
 	p.paused = false
 }
 
-// CanPush returns true if some lane has stage 0 free in the current cycle.
+// CanPush returns true if some lane has stage 0 free in the current cycle. A
+// stalled rigid pipeline has none.
 func (p *FastPipeline[T]) CanPush() bool {
 	lane, _ := p.admission()
 
@@ -227,6 +277,10 @@ func (p *FastPipeline[T]) admission() (lane int, nextCycle bool) {
 // admissionAfter is admission for a pipeline with lanes, once elapsed more
 // cycles have counted.
 func (p *FastPipeline[T]) admissionAfter(elapsed uint64) (lane int, nextCycle bool) {
+	if p.stall == stallGlobal {
+		return p.rigidAdmissionAfter(elapsed)
+	}
+
 	counts := p.scratch()
 	for i := range p.entries {
 		counts[p.entries[i].Lane]++
@@ -252,12 +306,51 @@ func (p *FastPipeline[T]) admissionAfter(elapsed uint64) (lane int, nextCycle bo
 	return -1, nextCycle
 }
 
-// oldestReady returns the entry index of the oldest pushed ready lane head once
-// elapsed more cycles have counted. Only the head of a lane can be ready, and a
+// rigidAdmissionAfter is admissionAfter for a rigid pipeline. A stalled
+// pipeline accepts nothing until a pop releases it. Otherwise every item has
+// left stage 0 unless it was pushed in this cycle, and a lane that is busy
+// with this cycle's push is free at the next edge unless the pipeline stalls
+// there.
+func (p *FastPipeline[T]) rigidAdmissionAfter(elapsed uint64) (lane int, nextCycle bool) {
+	if len(p.entries) == 0 {
+		return 0, false
+	}
+
+	moved := p.moved(elapsed)
+	oldest := p.entries[0].Progress + int(moved)
+	if oldest == p.numStages {
+		return -1, false
+	}
+
+	busy := p.scratch()
+	if moved == 0 {
+		for i := range p.entries {
+			if e := &p.entries[i]; e.Progress == 0 {
+				busy[e.Lane] = 1
+			}
+		}
+	}
+
+	for l, b := range busy {
+		if b == 0 {
+			return l, false
+		}
+	}
+
+	return -1, oldest+1 < p.numStages
+}
+
+// oldestReady returns the entry index of the item that leaves next, once
+// elapsed more cycles have counted: the oldest pushed ready lane head, or,
+// when items leave in the order they were pushed, the oldest item if it is
+// ready. Only the head of a lane can be ready. With independent lanes a
 // blocked lane does not hold back others.
 func (p *FastPipeline[T]) oldestReady(elapsed uint64) (int, bool) {
 	if len(p.entries) == 0 {
 		return 0, false
+	}
+	if p.stall != stallLaneIndependent {
+		return 0, p.progressAfter(&p.entries[0], p.moved(elapsed)) == p.numStages
 	}
 
 	seen := p.scratch()
@@ -275,8 +368,10 @@ func (p *FastPipeline[T]) oldestReady(elapsed uint64) (int, bool) {
 	return 0, false
 }
 
-// Peek returns the oldest pushed ready item without removing it. A Pop in the
-// same cycle removes the same item.
+// Peek returns the item that leaves next without removing it: the oldest
+// pushed ready lane head, or, when items leave in the order they were pushed,
+// the oldest item once it is ready. A Pop in the same cycle removes the same
+// item.
 func (p *FastPipeline[T]) Peek() (T, bool) {
 	if len(p.entries) != 0 {
 		if i, ok := p.oldestReady(p.elapsed()); ok {
@@ -289,7 +384,8 @@ func (p *FastPipeline[T]) Peek() (T, bool) {
 }
 
 // UpdateReady replaces every ready lane head, oldest pushed first, with the
-// result of update. Use it to keep completed work attached while backpressured.
+// result of update, including a head that has to wait for an older item to
+// leave. Use it to keep completed work attached while backpressured.
 // update runs again on a head that stays in place, so it must be idempotent,
 // and it must not call back into the pipeline.
 func (p *FastPipeline[T]) UpdateReady(update func(T) T) {
@@ -311,7 +407,7 @@ func (p *FastPipeline[T]) UpdateReady(update func(T) T) {
 	}
 }
 
-// Pop removes and returns the oldest pushed ready item. Call it only after the
+// Pop removes and returns the item that Peek reports. Call it only after the
 // output has accepted the item. The next item in its lane cannot become ready
 // before the next cycle.
 func (p *FastPipeline[T]) Pop() (T, bool) {
@@ -324,7 +420,7 @@ func (p *FastPipeline[T]) Pop() (T, bool) {
 	return p.popReady()
 }
 
-// popReady removes the oldest ready head of a synchronized pipeline.
+// popReady removes the item that leaves next from a synchronized pipeline.
 func (p *FastPipeline[T]) popReady() (T, bool) {
 	i, ok := p.oldestReady(0)
 	if !ok {
@@ -344,9 +440,10 @@ func (p *FastPipeline[T]) popReady() (T, bool) {
 	return item, true
 }
 
-// DrainReady moves ready lane heads into sink, oldest pushed first, while it
-// has room and reports whether any moved. A head that does not fit stays ready
-// in its lane. Each lane delivers at most one item per cycle.
+// DrainReady moves the items that can leave into sink, in the order Pop
+// returns them, while it has room and reports whether any moved. An item that
+// does not fit stays ready in its lane. Each lane delivers at most one item
+// per cycle.
 func (p *FastPipeline[T]) DrainReady(sink Sink[T]) bool {
 	if len(p.entries) == 0 {
 		return false
@@ -372,12 +469,27 @@ func (p *FastPipeline[T]) DrainReady(sink Sink[T]) bool {
 // are excluded, so a head waiting on backpressure does not hide another lane's
 // later head. It returns false when no lane head is still on its way, and while
 // paused, because no deadline can pass until Resume.
+//
+// When items leave in the order they were pushed, only the oldest item counts:
+// it returns the cycle at which that item becomes ready, and false once it is
+// ready, because nothing else can leave before a pop.
 func (p *FastPipeline[T]) NextReadyTime() (timing.VTimeInPicoSec, bool) {
 	if p.paused || len(p.entries) == 0 {
 		return 0, false
 	}
 
 	elapsed := p.elapsed()
+	if p.stall != stallLaneIndependent {
+		// Items leave in push order, so only the oldest one is worth coming
+		// back for. Once it is ready, nothing else can leave before a pop.
+		wait := p.numStages - p.progressAfter(&p.entries[0], p.moved(elapsed))
+		if wait == 0 {
+			return 0, false
+		}
+
+		return p.cycleTime(p.cycle + elapsed + uint64(wait)), true
+	}
+
 	seen := p.scratch()
 	best := 0
 	found := false
@@ -402,7 +514,9 @@ func (p *FastPipeline[T]) NextReadyTime() (timing.VTimeInPicoSec, bool) {
 // any further pop: the clock's current time if a lane is free now, or the next
 // clock edge if a lane frees up there. It returns false when every lane is
 // full, because only a pop can then release space; wait for NextReadyTime and
-// pop instead. It also returns false while paused.
+// pop instead. A rigid pipeline also returns false while it is stalled, and
+// when its oldest item is ready at the next edge. It also returns false while
+// paused.
 func (p *FastPipeline[T]) NextPushTime() (timing.VTimeInPicoSec, bool) {
 	if p.paused || p.width <= 0 {
 		return 0, false
@@ -435,9 +549,15 @@ func (p *FastPipeline[T]) Stages() []PipelineStage[T] {
 		return out
 	}
 
-	var elapsed uint64
+	var moved uint64
 	if p.clock != nil {
-		elapsed = p.elapsed()
+		moved = p.moved(p.elapsed())
+	}
+
+	if p.stall == stallGlobal {
+		p.rigidStages(out, moved)
+
+		return out
 	}
 
 	ahead := p.scratch()
@@ -445,13 +565,31 @@ func (p *FastPipeline[T]) Stages() []PipelineStage[T] {
 		e := &p.entries[i]
 		out[i] = PipelineStage[T]{
 			Lane:  e.Lane,
-			Stage: min(p.progressAfter(e, elapsed), p.numStages-1-ahead[e.Lane]),
+			Stage: min(p.progressAfter(e, moved), p.numStages-1-ahead[e.Lane]),
 			Item:  e.Item,
 		}
 		ahead[e.Lane]++
 	}
 
 	return out
+}
+
+// rigidStages fills out with the positions of a rigid pipeline once moved more
+// cycles have counted. A ready item holds the last stage. While one is still
+// there the pipeline is stalled, and every other item stands one stage short
+// of its progress: the step that its progress already counts happens when the
+// last ready item leaves.
+func (p *FastPipeline[T]) rigidStages(out []PipelineStage[T], moved uint64) {
+	stalled := p.entries[0].Progress+int(moved) == p.numStages
+
+	for i := range p.entries {
+		e := &p.entries[i]
+		stage := e.Progress + int(moved)
+		if stage == p.numStages || stalled {
+			stage--
+		}
+		out[i] = PipelineStage[T]{Lane: e.Lane, Stage: stage, Item: e.Item}
+	}
 }
 
 // Clear removes all items. The pipeline keeps its clock position and any pause.

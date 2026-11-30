@@ -8,14 +8,17 @@ import (
 	"github.com/sarchlab/akita/v5/sim/timing"
 )
 
-// fastPipelineState is the JSON form of a FastPipeline: its geometry and
-// frequency, its synchronized cycle and pause, and its resident items in push
-// order. The clock is bound at runtime and the per-lane scratch is derived, so
+// fastPipelineState is the JSON form of a FastPipeline: its geometry,
+// frequency, and stall behavior, its synchronized cycle and pause, and its
+// resident items in push order. The default stall behavior is left out, so a
+// pipeline that does not set one encodes as it did before the setting existed.
+// The clock is bound at runtime and the per-lane scratch is derived, so
 // neither is saved.
 type fastPipelineState[T any] struct {
 	Width     int                    `json:"width"`
 	NumStages int                    `json:"num_stages"`
 	Freq      timing.Freq            `json:"freq"`
+	Stall     PipelineStall          `json:"stall,omitempty"`
 	Cycle     uint64                 `json:"cycle"`
 	Paused    bool                   `json:"paused"`
 	Entries   []fastPipelineEntry[T] `json:"entries"`
@@ -29,6 +32,7 @@ func (p FastPipeline[T]) MarshalJSON() ([]byte, error) {
 		Width:     p.width,
 		NumStages: p.numStages,
 		Freq:      p.freq,
+		Stall:     p.stall.name(),
 		Cycle:     p.cycle,
 		Paused:    p.paused,
 		Entries:   p.entries,
@@ -38,8 +42,8 @@ func (p FastPipeline[T]) MarshalJSON() ([]byte, error) {
 // UnmarshalJSON restores a pipeline from its JSON form and leaves its clock as
 // it was. It reports an error for a push Pipeline snapshot, whose "stages" would
 // otherwise be dropped, for a configured pipeline whose frequency has no nonzero
-// picosecond period, and for entries that do not fit the saved geometry. On
-// error p is unchanged.
+// picosecond period, for an unknown stall behavior, and for entries that do not
+// fit the saved geometry or stall behavior. On error p is unchanged.
 func (p *FastPipeline[T]) UnmarshalJSON(data []byte) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
@@ -57,9 +61,20 @@ func (p *FastPipeline[T]) UnmarshalJSON(data []byte) error {
 	if s.NumStages > 0 && !hasPicosecondPeriod(s.Freq) {
 		return fmt.Errorf("fast pipeline: snapshot frequency %d has no nonzero picosecond period", s.Freq)
 	}
+	mode, err := s.Stall.mode()
+	if err != nil {
+		return fmt.Errorf("fast pipeline: %w", err)
+	}
 
 	counts := make(map[int]int, min(len(s.Entries), max(s.Width, 0)))
-	for _, e := range s.Entries {
+	for i, e := range s.Entries {
+		// The items of a rigid pipeline move together, so none can have
+		// overtaken an older one.
+		if mode == stallGlobal && i > 0 && e.Progress > s.Entries[i-1].Progress {
+			return fmt.Errorf("fast pipeline: entry %d of a %s pipeline is ahead of an older entry",
+				i, PipelineStallGlobal)
+		}
+
 		if e.Lane < 0 || e.Lane >= s.Width || e.Progress < 0 || e.Progress > s.NumStages {
 			return fmt.Errorf("fast pipeline: entry at lane %d with progress %d "+
 				"does not fit %d lanes and %d stages",
@@ -75,6 +90,7 @@ func (p *FastPipeline[T]) UnmarshalJSON(data []byte) error {
 	p.width = s.Width
 	p.numStages = s.NumStages
 	p.freq = s.Freq
+	p.stall = mode
 	p.cycle = s.Cycle
 	p.paused = s.Paused
 	p.entries = s.Entries

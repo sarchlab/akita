@@ -168,6 +168,35 @@ if due, ok := pipe.NextReadyTime(); ok {
 }
 ```
 
+### Stall behavior
+
+`MakeFastPipelineWithStall` takes a `PipelineStall` that selects what the
+pipeline does when its consumer leaves ready items in place.
+`MakeFastPipeline` uses the first one.
+
+| `PipelineStall` | Behavior under backpressure |
+|---|---|
+| `PipelineStallLaneIndependent` (`"lane-independent"`, also `""`) | Every lane works on its own. A ready head leaves when the consumer takes it, and the items behind a head that stays move up to it. An item can leave before an older item in another lane. |
+| `PipelineStallLastStageBlocking` (`"last-stage-blocking"`) | Items move inside their lanes in the same way, but leave only in the order they were pushed: a ready head waits in its last stage for every older item to leave. |
+| `PipelineStallGlobal` (`"global-stall"`) | The pipeline is rigid: all items move together. A cycle that ends with a ready item still in place stalls it. A stalled pipeline moves no item and accepts no new one, and resumes once every ready item has left; the ready items may leave over several cycles. Items leave in the order they were pushed. |
+
+```go
+s.Pipe = queueing.MakeFastPipelineWithStall[MyItem](
+    4, 3, c.Spec.Freq, c, queueing.PipelineStallLastStageBlocking)
+```
+
+The three behave alike while the consumer takes every item in the cycle it
+becomes ready. None does per-cycle work. The stall behavior is saved with the
+pipeline, like its geometry; the default is left out of the encoding, so a
+pipeline that does not set one encodes as before.
+
+With the two ordered behaviors, `Peek`, `Pop`, and `DrainReady` consider only
+the oldest item, and `NextReadyTime` reports only when that item becomes
+ready: a younger ready head is not worth coming back for, because it cannot
+leave before a pop. `UpdateReady` still reaches every ready lane head. A
+stalled rigid pipeline reports false from `CanPush`, `NextReadyTime`, and
+`NextPushTime` until a pop.
+
 ### Key Methods
 
 | Method | Description |
@@ -198,7 +227,9 @@ if due, ok := pipe.NextReadyTime(); ok {
   moved in this cycle does not move again, and the next item in the lane is not
   ready until the next cycle.
 - `Peek` and `Pop` pick the oldest pushed ready head, which makes cross-lane
-  order deterministic. Lanes are private and only `Stages` reports them.
+  order deterministic. Lanes are private and only `Stages` reports them. The
+  lane rules in this list are those of the default stall behavior; see
+  [Stall behavior](#stall-behavior) for the two that keep push order.
 - Unlike a `Pipeline` draining into a `Buffer`, there is no separate output
   queue unless the component keeps one with `DrainReady`: the pipeline's own
   capacity is exactly `width * numStages`.
