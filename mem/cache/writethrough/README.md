@@ -50,7 +50,8 @@ handles the commands on the `Control` port (see [Ports](#ports)).
   `MaxInFlightRequests`, `BankLatency`, `DirLatency`, `WritePolicy`, the
   address-mapper fields, and the optional
   [arbitration settings](#directory-and-bank-arbitration): `TagBanks`, the four
-  `...Window` fields, and the four `...QueueCapacity` fields. `NumSets` specifies the directory geometry;
+  `...Window` fields, the four `...QueueCapacity` fields, and the two
+  `...PipelineStall` fields. `NumSets` specifies the directory geometry;
   `Spec.ByteSize()` reports its byte capacity. An empty
   `WritePolicy` means `write-around`.
 - **State** — mutable runtime: `cache.DirectoryState`, `cache.MSHRState`, the
@@ -197,7 +198,8 @@ block, or a write hit on a block that is locked or still has readers. Younger
 accesses to the same line that are in the directory output queue stay behind
 the waiting one, so the window does not let a later read pass an earlier write
 there. It keeps same-line order only among the entries of this queue; see
-[the limitation below](#limitation-order-through-the-directory-pipeline).
+[Pipeline stall behavior](#pipeline-stall-behavior) for the order in which
+entries reach it.
 Every other reason to wait (full MSHR, full bank
 buffer, busy victim, full `Bottom` port) stalls the queue as before, and a
 maintenance lookup is served only at the head of the queue.
@@ -221,20 +223,49 @@ The capacity bounds how many entries a window can see: a window deeper than
 its queue is allowed and sees no more entries. The other internal queues keep
 their width-derived sizes.
 
-### Limitation: order through the directory pipeline
+### Pipeline stall behavior
 
-The directory pipeline between the directory input and output queues has
-`DirectoryWidth` lanes, and its lanes drain independently. Two requests that
-entered the pipeline in different cycles can therefore leave it in the
-opposite order when the directory output queue is backed up. A younger read
-can then be issued before an older write to the same line and return the old
-data.
+`DirPipelineStall` and `BankPipelineStall` select what the directory pipeline
+and the bank pipelines do when the queue behind them has no room. Both take
+the same values, and both default to the first one.
 
-This is existing behavior and does not depend on any setting in this section:
-it reproduces on the previous code when requests arrive on successive cycles.
-Tag banks spread a burst that arrives in one cycle over several cycles, so
-they make the pattern more likely. The arbitration windows keep same-line
-order only among the entries they see in their own queue; they do not restore
-an order that the pipeline has changed. A directory with `DirLatency` zero has
-no pipeline and is not affected. Ordering modes for the pipeline are a
-separate follow-up change.
+| Value | Behavior when the output queue is backed up |
+|---|---|
+| `"lane-independent"` (default, also `""`) | The pipeline's lanes drain independently. A request can leave it before an older request that is in another lane. |
+| `"last-stage-blocking"` | Requests move inside their lanes in the same way, but leave the pipeline only in the order they entered it. |
+| `"global-stall"` | The pipeline is rigid: all requests in it move together. A cycle that ends with a ready request still in the pipeline stalls it; a stalled pipeline moves nothing and accepts nothing until every ready request has left. Requests leave in the order they entered. |
+
+The three behave alike while the output queue has room. The `sim/queueing`
+package README gives the exact rules under "Stall behavior". A stage with a
+latency of zero has no pipeline, so its setting has no effect.
+
+The order matters for the directory. With `"lane-independent"`, a younger
+lookup can pass an older one whenever it becomes able to leave first in
+another lane. A younger read that is issued before an older write to the same
+line then returns the old data. It takes a directory pipeline of at least two
+lanes and two stages and a backed-up directory output queue. Two ways to get
+there:
+
+- A write and a read start their lookups on successive cycles behind an older
+  lookup. The write joins the older lookup's lane and the read takes the next
+  lane.
+- A write and a read start their lookups together while an older, unrelated
+  lookup is still in the first lane. The write queues behind it and the read
+  takes the next lane. When the older lookup leaves, the write cannot follow
+  it in the same cycle, but the read can leave.
+
+So starting two lookups together does not keep their order.
+
+This is how the cache behaved before the setting existed, and no other
+setting causes it. Tag banks make it more likely, because they start lookups
+that arrive together in different cycles. A configuration that enables
+`TagBanks` should therefore normally choose `"last-stage-blocking"` or
+`"global-stall"` for `DirPipelineStall`. The cache does not enforce that.
+The arbitration windows keep same-line order only among the entries they see
+in their own queue; they do not restore an order that the pipeline has
+changed.
+
+The bank pipelines carry no such hazard: a block is locked while a write to
+it is in a bank, so two accesses whose order matters are never in a bank
+pipeline together. `BankPipelineStall` is there to model the bank's timing
+under backpressure.

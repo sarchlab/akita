@@ -492,18 +492,50 @@ cycles.
   capacities are not configuration fields; the other internal queues stay
   derived.
 
-Known limitation: the directory pipeline's lanes drain independently, so two
-requests that entered the pipeline in different cycles can leave it in the
-opposite order when the directory output queue is backed up. A younger read
-can then be issued before an older write to the same line and return the old
-data. This is existing behavior that does not depend on any new setting: it
-reproduces on the previous code when requests arrive on successive cycles. Tag
-banks spread a same-cycle burst over several cycles, so they make this pattern
-more likely. The arbitration windows keep same-line order only among the
-entries they see in their queue. Ordering modes for the pipeline are a
-separate follow-up change.
+Known limitation, with the default pipeline behavior only: the directory
+pipeline's lanes drain independently, so a request can leave it before an
+older request that is in another lane when the directory output queue is
+backed up. A younger read can then be issued before an older write to the same
+line and return the old data. This is existing behavior that does not depend
+on any new setting. It reproduces on the previous code, for example when a
+write and a read arrive on successive cycles behind an older request, or when
+they arrive together while an older request is still in the first lane. Tag
+banks start lookups that arrive together in different cycles, so they make
+this pattern more likely. The arbitration windows keep same-line order only
+among the entries they see in their queue. The pipeline stall behaviors below
+remove the limitation.
 
 `mem/cache` exports the shared pieces for custom caches: `ScanWindow`,
 `LineHazard`, `BlockedLines`, `TagBanks`, `TagPortState`, and `QueueCapacity`.
 Checkpoints from earlier builds load on a best-effort basis, as for any State
 change.
+
+## Pipeline stall behaviors
+
+`queueing.FastPipeline` can now keep the order in which items were pushed.
+`MakeFastPipelineWithStall` takes a `PipelineStall`; `MakeFastPipeline` is
+unchanged and uses the first one.
+
+- `lane-independent` (also the empty value) is the previous behavior: every
+  lane works on its own, so an item can leave before an older item in another
+  lane.
+- `last-stage-blocking` moves items inside their lanes in the same way but
+  lets them leave only in the order they were pushed.
+- `global-stall` makes the pipeline rigid. A cycle that ends with a ready item
+  still in place stalls it. A stalled pipeline moves no item and accepts no
+  new one until every ready item has left, which may take several cycles.
+
+All three stay lazy: none does per-cycle work. With the two ordered behaviors
+`Peek`, `Pop`, `DrainReady`, and `NextReadyTime` consider only the oldest item,
+so an owner is not woken for a head that cannot leave yet. The behavior is
+saved with the pipeline. The default is left out of the encoding, so existing
+snapshots and default configurations are unchanged.
+
+The write-through and write-back caches expose it as `DirPipelineStall` and
+`BankPipelineStall`, with the same three values and the same default. With
+`last-stage-blocking` or `global-stall` on the directory pipeline, requests
+leave it in the order their lookups started, which removes the same-line
+reorder described under the cache arbitration notes above. A configuration
+that enables `TagBanks` should normally choose one of the two for
+`DirPipelineStall`; the cache does not enforce it. A stage with a latency of
+zero has no pipeline, so its setting has no effect.

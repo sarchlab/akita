@@ -127,8 +127,9 @@ func (d *directory) admit(transIdx int) {
 // earlier access to its own cache line keeps its place; the transactions behind
 // it within DirIssueWindow may pass it, except those for the same line. Any
 // other reason to wait stalls the queue. This keeps same-line order among the
-// entries of the post-pipeline buffer only: the pipeline in front of it can
-// already have delivered two transactions in the opposite order.
+// entries of the post-pipeline buffer only: with independent lanes, the
+// pipeline in front of it can already have delivered two transactions in the
+// opposite order. DirPipelineStall selects a pipeline that keeps their order.
 //
 // The pipeline traversal is marked as work on the req_in before every attempt
 // (so it is not absorbed by a same-tick hardware-resource/data milestone

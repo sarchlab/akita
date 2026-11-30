@@ -2,6 +2,7 @@ package writeback
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem"
@@ -10,6 +11,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	akitasim "github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/queueing"
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/stretchr/testify/require"
@@ -31,9 +33,9 @@ func mixedWorkload(r *arbRig) {
 }
 
 // TestArbitrationDefaultsKeepTiming checks that a cache without the
-// arbitration settings, and one that spells out FIFO order and the
-// width-derived queue sizes, both respond in the cycles the cache responded in
-// before the settings existed.
+// arbitration settings, and one that spells out FIFO order, the width-derived
+// queue sizes, and lane-independent pipelines, both respond in the cycles the
+// cache responded in before the settings existed.
 func TestArbitrationDefaultsKeepTiming(t *testing.T) {
 	// Recorded with this workload on the cache before arbitration windows.
 	before := map[string]uint64{
@@ -50,6 +52,8 @@ func TestArbitrationDefaultsKeepTiming(t *testing.T) {
 	explicit.DirIssueQueueCapacity = explicit.DirectoryWidth
 	explicit.BankAdmitQueueCapacity = explicit.NumReqPerCycle
 	explicit.BankIssueQueueCapacity = explicit.BankWidth
+	explicit.DirPipelineStall = queueing.PipelineStallLaneIndependent
+	explicit.BankPipelineStall = queueing.PipelineStallLaneIndependent
 
 	for name, spec := range map[string]Spec{"omitted": arbSpec(), "explicit FIFO": explicit} {
 		r := newArbRig(t, spec)
@@ -334,10 +338,18 @@ func TestAdmitWindowLetsOtherBankPassWaitingRequest(t *testing.T) {
 	require.Equal(t, windowed["a"], windowed["b"], "within the window B starts with A")
 }
 
-// tagPortRecorder counts the tag-port milestones of every task.
+// tagPortRecorder counts the tag-port milestones of every req_in task, and
+// remembers which request each of those tasks serves.
 type tagPortRecorder struct {
 	tasks.NopObserver
-	waits map[uint64]int
+	requests map[uint64]uint64 // req_in task ID -> request message ID
+	waits    map[uint64]int    // task ID -> tag-port milestones
+}
+
+func (r *tagPortRecorder) TaskStarted(task tasks.Task) {
+	if task.Kind == tasks.KindReqIn {
+		r.requests[task.ID] = task.MsgID
+	}
 }
 
 func (r *tagPortRecorder) MilestoneAdded(m tasks.Milestone) {
@@ -346,8 +358,26 @@ func (r *tagPortRecorder) MilestoneAdded(m tasks.Milestone) {
 	}
 }
 
+// waitsByLabel returns the number of tag-port milestones of every labeled
+// request that has one, by label. It fails if a milestone sits on a task that
+// is not the req_in of a labeled request.
+func (r *tagPortRecorder) waitsByLabel(t *testing.T, labels map[uint64]string) map[string]int {
+	t.Helper()
+
+	out := map[string]int{}
+	for task, count := range r.waits {
+		msgID, isReqIn := r.requests[task]
+		require.True(t, isReqIn, "task %d with a tag-port milestone is not a req_in", task)
+		label := labels[msgID]
+		require.NotEmpty(t, label, "task %d serves an unlabeled request", task)
+		out[label] += count
+	}
+
+	return out
+}
+
 func TestTagPortWaitIsReportedOncePerBlockedRequest(t *testing.T) {
-	rec := &tagPortRecorder{waits: map[uint64]int{}}
+	rec := &tagPortRecorder{requests: map[uint64]uint64{}, waits: map[uint64]int{}}
 	spec := arbSpec()
 	spec.TagBanks = arbTagBanks()
 
@@ -363,10 +393,15 @@ func TestTagPortWaitIsReportedOncePerBlockedRequest(t *testing.T) {
 	cycles := r.cycles()
 	require.Equal(t, cycles["a"]+2, cycles["e"], "the third request retried for two cycles")
 	require.Equal(t, cycles["e"], cycles["b"], "in FIFO order B queues behind E")
-	require.Len(t, rec.waits, 2, "C and E waited for a port; A did not, and B only queued behind them")
-	for task, count := range rec.waits {
-		require.Equal(t, 1, count, "task %d reports its tag-port wait once", task)
+
+	served := map[string]bool{}
+	for _, msgID := range rec.requests {
+		served[r.labels[msgID]] = true
 	}
+	require.Equal(t, map[string]bool{"a": true, "b": true, "c": true, "e": true}, served,
+		"every request has a req_in task")
+	require.Equal(t, map[string]int{"c": 1, "e": 1}, rec.waitsByLabel(t, r.labels),
+		"C and E were refused a port and report it once; A got one, and B only queued behind them")
 }
 
 func TestBankAdmitWindowLetsHitsPassHeldEvictions(t *testing.T) {
@@ -630,20 +665,34 @@ func TestBankOutputSettingsKeepWriteBufferDraining(t *testing.T) {
 		spec.MaxInFlightEvictions, spec.WriteBufferCapacity = 1, 1
 		modify(&spec)
 
-		answered, total, drained := runEvictionBehindFills(t, spec)
+		run := runEvictionBehindFills(t, spec)
 
-		require.Equal(t, total, answered, "%s: every request must be answered", name)
-		require.True(t, drained, "%s: the cache must drain", name)
+		require.Equal(t, run.total, run.answered, "%s: every request must be answered", name)
+		require.True(t, run.drained, "%s: the cache must drain", name)
+		require.True(t, run.contended, "%s: an eviction must wait at the bank output before a fill", name)
 	}
+}
+
+// evictionRun is the outcome of runEvictionBehindFills.
+type evictionRun struct {
+	// answered and total count the requests answered and sent.
+	answered, total int
+	// drained reports that a Drain sent after the last answer was
+	// acknowledged.
+	drained bool
+	// contended reports that, at the end of some cycle, an eviction at the
+	// bank output had no room in the write buffer while a fetched line was
+	// behind it in the bank or waited to enter the bank.
+	contended bool
 }
 
 // runEvictionBehindFills drives the workload of
 // TestBankOutputSettingsKeepWriteBufferDraining. Lower memory answers every
 // request 80 cycles later, in order, and waits when the Bottom port is full.
-// It returns the number of requests answered and sent, and whether a Drain
-// sent after the last answer was acknowledged.
-func runEvictionBehindFills(t *testing.T, spec Spec) (answered, total int, drained bool) {
+func runEvictionBehindFills(t *testing.T, spec Spec) evictionRun {
 	t.Helper()
+
+	var run evictionRun
 
 	const horizon, lowerDelay = 1500, 80
 	r := newArbRig(t, spec)
@@ -661,9 +710,9 @@ func runEvictionBehindFills(t *testing.T, spec Spec) (answered, total int, drain
 	}
 
 	send := func(cycle uint64, write bool, addr uint64) {
-		total++
+		run.total++
 		if write {
-			r.put(cycle, "", addr, byte(total))
+			r.put(cycle, "", addr, byte(run.total))
 		} else {
 			r.get(cycle, "", addr)
 		}
@@ -691,12 +740,13 @@ func runEvictionBehindFills(t *testing.T, spec Spec) (answered, total int, drain
 			if _, ok := r.top.RetrieveOutgoing(); !ok {
 				break
 			}
-			answered++
+			run.answered++
 		}
 		if _, ok := r.ctrl.RetrieveOutgoing(); ok {
-			drained = true
+			run.drained = true
 		}
-		if answered == total && !drainSent {
+		run.contended = run.contended || evictionWaitsBeforeFill(&r.comp.State)
+		if run.answered == run.total && !drainSent {
 			drainSent = true
 			r.ctrl.Deliver(messaging.Msg{ID: r.sim.NewID(), Src: "Ctrl", Dst: r.ctrl.AsRemote(),
 				Payload: memcontrolprotocol.Req{Command: memcontrolprotocol.CmdDrain}})
@@ -725,7 +775,28 @@ func runEvictionBehindFills(t *testing.T, spec Spec) (answered, total int, drain
 	}
 	r.run()
 
-	return answered, total, drained
+	return run
+}
+
+// evictionWaitsBeforeFill reports whether bank 0 holds an eviction at its
+// output that has no room in the write buffer, together with a fetched line
+// that is in the bank or waits to enter it.
+func evictionWaitsBeforeFill(s *state) bool {
+	has := func(indices []int, actions ...action) bool {
+		return slices.ContainsFunc(indices, func(idx int) bool {
+			return slices.Contains(actions, s.Transactions[idx].Action)
+		})
+	}
+
+	inBank := s.BankPostPipelineBufs[0].Elements()
+	for _, stage := range s.BankPipelines[0].Stages() {
+		inBank = append(inBank, stage.Item)
+	}
+	inBank = append(inBank, s.WriteBufferToBankBufs[0].Elements()...)
+
+	return !s.WriteBufferBuf.CanPush() &&
+		has(s.BankPostPipelineBufs[0].Elements(), bankEvict, bankEvictAndFetch, bankEvictAndWrite) &&
+		has(inBank, bankWriteFetched)
 }
 
 func TestArbitratedQueueCapacities(t *testing.T) {

@@ -94,6 +94,20 @@ type Spec struct {
 	// that a returning fill has a slot past the up to BankWidth-1 evictions
 	// the bank keeps in flight.
 	BankIssueQueueCapacity int `json:"bank_issue_queue_capacity"`
+
+	// DirPipelineStall selects what the directory pipeline does when the
+	// directory output queue has no room: "lane-independent" (default, also
+	// used when empty), "last-stage-blocking", or "global-stall". With
+	// independent lanes two requests can leave the pipeline in the opposite
+	// order; the other two keep the order in which lookups started. It has no
+	// effect when DirLatency is zero.
+	DirPipelineStall queueing.PipelineStall `json:"dir_pipeline_stall"`
+
+	// BankPipelineStall selects what each bank pipeline does when the bank
+	// output queue has no room: "lane-independent" (default, also used when
+	// empty), "last-stage-blocking", or "global-stall". It has no effect when
+	// BankLatency is zero.
+	BankPipelineStall queueing.PipelineStall `json:"bank_pipeline_stall"`
 }
 
 // ByteSize reports the capacity implied by the configured geometry.

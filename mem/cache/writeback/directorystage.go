@@ -35,8 +35,9 @@ func (ds *directoryStage) Tick() (madeProgress bool) {
 // earlier access to its own cache line keeps its place; the transactions behind
 // it within DirIssueWindow may pass it, except those for the same line. Any
 // other reason to wait stalls the queue. This keeps same-line order among the
-// entries of the post-pipeline buffer only: the pipeline in front of it can
-// already have delivered two transactions in the opposite order.
+// entries of the post-pipeline buffer only: with independent lanes, the
+// pipeline in front of it can already have delivered two transactions in the
+// opposite order. DirPipelineStall selects a pipeline that keeps their order.
 func (ds *directoryStage) processTransaction() bool {
 	spec := ds.cache.comp.Spec
 	next := &ds.cache.comp.State
