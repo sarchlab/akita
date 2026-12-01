@@ -457,8 +457,8 @@ best effort: if it decodes, it is used; otherwise loading reports an error.
 
 ## Cache directory set indexing
 
-Set `Spec.SetIndexing.InterleavedSlices` on write-back and write-through caches
-to use slice-local modulo indexing behind a line-interleaved router. Existing
+Select `Spec.SetIndexing.Mapping = cache.SetMappingModulo` and configure
+`LineStride` to use slice-local modulo indexing in either cache. Existing
 configurations keep the default address hash. See
 [directory set indexing](../mem/cache/README.md#directory-set-indexing).
 

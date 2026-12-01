@@ -54,8 +54,12 @@ func TestCacheArbitrationSchema(t *testing.T) {
 
 		index := fields["SetIndexing"]
 		require.Equal(t, "set_indexing", index.JSONName)
-		require.Len(t, index.Fields, 1)
-		require.Equal(t, "interleaved_slices", index.Fields[0].JSONName)
+		require.Len(t, index.Fields, 2)
+		require.Contains(t, index.Default, "Mapping")
+		require.Equal(t, "hash", index.Default.(map[string]any)["Mapping"])
+		require.Equal(t, "mapping", index.Fields[0].JSONName)
+		require.ElementsMatch(t, []string{"hash", "modulo"}, index.Fields[0].Choices)
+		require.Equal(t, "line_stride", index.Fields[1].JSONName)
 
 		banks := fields["TagBanks"]
 		require.Equal(t, "tag_banks", banks.JSONName, definition.Name)

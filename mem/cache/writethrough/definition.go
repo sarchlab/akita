@@ -12,6 +12,7 @@ import (
 // DefaultSpec returns the component's default configuration.
 func DefaultSpec() Spec {
 	return Spec{
+		SetIndexing:         cache.SetIndexing{Mapping: cache.SetMappingHash},
 		Freq:                1 * timing.GHz,
 		NumReqPerCycle:      4,
 		Log2BlockSize:       6,
@@ -148,6 +149,9 @@ func validateSpec(spec Spec) error {
 		return err
 	}
 
+	if err := spec.SetIndexing.Validate(); err != nil {
+		return fmt.Errorf("SetIndexing: %w", err)
+	}
 	return spec.Bottom.Validate()
 }
 

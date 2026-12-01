@@ -19,23 +19,22 @@ checkpointed.
 
 ## Directory set indexing
 
-Both cache components keep the default address hash when
-`Spec.SetIndexing.InterleavedSlices` is zero. For a router that stripes
-individual cache lines across 16 slices, configure each slice with:
+Both cache components default to `cache.SetMappingHash`. An omitted `Mapping`
+also uses hash indexing. To select modulo indexing for a router that stripes
+individual lines across 16 slices, configure each cache with:
 
 ```go
 spec := writeback.DefaultSpec()
-spec.SetIndexing.InterleavedSlices = 16
+spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 16}
 ```
 
 Given `line = address / lineSize`, the router selects `line % 16` and the
-directory selects `(line / 16) % NumSets`. Each slice thus uses consecutive
-sets for consecutive lines routed to it. A value of one selects ordinary
-modulo indexing on a single slice. The option applies to lookup, allocation,
-hazard detection and targeted maintenance. Configure the upstream routing and
-tag-bank arbitration separately. The count must match a router that stripes one
-line at a time. A different count or stripe size can leave sets unreachable.
-Use the default hash when the routing is unknown. The free directory helpers retain hash
+directory selects `(line / 16) % NumSets`. Modulo requires a positive
+`LineStride` measured in global cache lines. Use 1 for ordinary modulo and
+match the router's slice count when it stripes one line at a time. A different
+stride can leave sets unreachable. Hash indexing takes no stride parameter.
+Configure upstream routing and tag-bank arbitration separately.
+The free directory helpers retain hash
 indexing; custom cache components can call the methods on `cache.SetIndexing`
 to use the policy in their own Spec.
 

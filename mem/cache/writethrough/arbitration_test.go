@@ -533,7 +533,7 @@ func TestInvalidArbitrationSettings(t *testing.T) {
 
 func TestSliceLocalFillAndInvalidate(t *testing.T) {
 	spec := arbSpec(arbPolicies[0])
-	spec.SetIndexing.InterleavedSlices = 4
+	spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 4}
 	require.NotEqual(t, cache.DirectorySetID(lineB, arbLine, spec.NumSets),
 		spec.SetIndexing.SetID(lineB, arbLine, spec.NumSets))
 	r := newArbRig(t, spec)
@@ -558,7 +558,7 @@ func TestSliceLocalWriteHitAndMiss(t *testing.T) {
 		t.Run(string(policy), func(t *testing.T) {
 			spec := arbSpec(policy)
 			const hit, full, partial uint64 = lineA, lineA + 4*arbLine, lineA + 8*arbLine
-			spec.SetIndexing.InterleavedSlices = 4
+			spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 4}
 			for _, addr := range []uint64{hit, full, partial} {
 				require.NotEqual(t, cache.DirectorySetID(addr, arbLine, spec.NumSets),
 					spec.SetIndexing.SetID(addr, arbLine, spec.NumSets))
@@ -601,4 +601,10 @@ func TestSliceLocalWriteHitAndMiss(t *testing.T) {
 			requireFilled(t, data[1:], lowerValue(partial))
 		})
 	}
+}
+
+func TestRejectInvalidSetMapping(t *testing.T) {
+	spec := DefaultSpec()
+	spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingModulo}
+	require.ErrorContains(t, validateSpec(spec), "positive LineStride")
 }
