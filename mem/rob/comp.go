@@ -83,7 +83,7 @@ type Ports struct {
 	// Top receives memory requests and returns their responses in request
 	// order.
 	//nolint:lll // The inspector requires full protocol paths in a single struct tag.
-	Top messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.responder,role=github.com/sarchlab/akita/v5/sim/messaging/batchprotocol.responder"`
+	Top messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.responder,role=github.com/sarchlab/akita/v5/mem/batchmemprotocol.responder"`
 
 	// Bottom forwards the requests to the bottom unit and receives its
 	// responses in any order.

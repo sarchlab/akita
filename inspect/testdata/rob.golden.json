@@ -49,7 +49,7 @@
           "role": "responder"
         },
         {
-          "protocol": "github.com/sarchlab/akita/v5/sim/messaging/batchprotocol",
+          "protocol": "github.com/sarchlab/akita/v5/mem/batchmemprotocol",
           "role": "responder"
         }
       ]

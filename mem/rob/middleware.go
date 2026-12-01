@@ -1,10 +1,10 @@
 package rob
 
 import (
+	"github.com/sarchlab/akita/v5/mem/batchmemprotocol"
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
-	"github.com/sarchlab/akita/v5/sim/messaging/batchprotocol"
 	"github.com/sarchlab/akita/v5/sim/modeling/ticking"
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
@@ -77,12 +77,7 @@ func (m *middleware) admit(budget, issueBudget int) int {
 	if !ok {
 		return 0
 	}
-	batch, grouped := msg.Payload.(batchprotocol.BatchMessage)
-	members := batch.Members
-	if !grouped {
-		members = []messaging.Msg{msg}
-	}
-	n := len(members)
+	n, grouped := requestGroupSize(msg)
 	if n == 0 || n > c.Spec.NumReqPerCycle || n > c.Spec.BufferSize {
 		panic("rob: request group size must be positive and fit admission width and capacity")
 	}
@@ -108,7 +103,18 @@ func (m *middleware) admit(budget, issueBudget int) int {
 		c.Ports.Top.AddIncomingMilestone(tasks.Reason(tasks.MilestoneKindNetworkBusy, c.Ports.Bottom.Name()))
 	}
 	first := len(state.Transactions)
-	m.reserve(msg, members)
+	switch req := msg.Payload.(type) {
+	case batchmemprotocol.BatchReadReq:
+		for _, member := range req.Members {
+			m.reserve(member.Message(msg.Src, msg.Dst))
+		}
+	case batchmemprotocol.BatchWriteReq:
+		for _, member := range req.Members {
+			m.reserve(member.Message(msg.Src, msg.Dst))
+		}
+	default:
+		m.reserve(msg)
+	}
 	if grouped && c.Spec.BatchResponses {
 		state.Transactions[first].BatchID = msg.ID
 		state.Transactions[first].BatchSize = n
@@ -119,32 +125,32 @@ func (m *middleware) admit(budget, issueBudget int) int {
 	return n
 }
 
-// reserve checks all members before starting tasks or allocating ROB entries.
-func (m *middleware) reserve(envelope messaging.Msg, members []messaging.Msg) {
+func requestGroupSize(msg messaging.Msg) (size int, batched bool) {
+	switch req := msg.Payload.(type) {
+	case memprotocol.ReadReq, memprotocol.WriteReq:
+		return 1, false
+	case batchmemprotocol.BatchReadReq:
+		return len(req.Members), true
+	case batchmemprotocol.BatchWriteReq:
+		return len(req.Members), true
+	default:
+		panic("rob: unsupported top-port message type")
+	}
+}
+
+func (m *middleware) reserve(req messaging.Msg) {
 	c := m.comp
 	state := &c.State
-	for _, req := range members {
-		if req.Src != envelope.Src || req.Dst != envelope.Dst {
-			panic("rob: member route must match its envelope")
-		}
-		switch req.Payload.(type) {
-		case memprotocol.ReadReq, memprotocol.WriteReq:
-		default:
-			panic("rob: unsupported top-port message type")
-		}
-	}
-	for _, req := range members {
-		recvTaskID := c.TaskTracker().StartReqIn(c, req)
-		m.tagReadWrite(req, recvTaskID)
-		_, isRead := req.Payload.(memprotocol.ReadReq)
-		state.Transactions = append(state.Transactions, transactionState{
-			RecvTaskID: recvTaskID, ReqFromTopID: req.ID, ReqFromTopSrc: req.Src, IsRead: isRead,
-		})
-		state.Pending = append(state.Pending, messaging.Msg{
-			ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: c.Spec.Bottom,
-			TrafficBytes: req.TrafficBytes, Payload: req.Payload,
-		})
-	}
+	recvTaskID := c.TaskTracker().StartReqIn(c, req)
+	m.tagReadWrite(req, recvTaskID)
+	_, isRead := req.Payload.(memprotocol.ReadReq)
+	state.Transactions = append(state.Transactions, transactionState{
+		RecvTaskID: recvTaskID, ReqFromTopID: req.ID, ReqFromTopSrc: req.Src, IsRead: isRead,
+	})
+	state.Pending = append(state.Pending, messaging.Msg{
+		ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: c.Spec.Bottom,
+		TrafficBytes: req.TrafficBytes, Payload: req.Payload,
+	})
 }
 
 func (m *middleware) issuePending(budget int) int {
@@ -180,54 +186,34 @@ func (m *middleware) parseBottom() bool {
 		return false
 	}
 
-	switch content := msg.Payload.(type) {
-	case memprotocol.DataReadyRsp:
-		dataRsp := msg
-
-		idx := m.findTransactionByBottomID(dataRsp.RspTo)
-		m.comp.Ports.Bottom.RetrieveIncoming()
-
-		if idx < 0 {
-			return true
-		}
-
-		trans := &m.comp.State.Transactions[idx]
-		trans.HasRsp = true
-		trans.RspData = content.Data
-		// The bottom unit returned the data this transaction was waiting on.
-
-		m.comp.TaskTracker().AddMilestone(tasks.Milestone{
-			TaskID: trans.RecvTaskID,
-			Kind:   tasks.MilestoneKindData,
-			What:   m.comp.Ports.Bottom.Name(),
-		})
-		m.comp.TaskTracker().EndReqOut(trans.SendTaskID)
-		return true
-	case memprotocol.WriteDoneRsp:
-		dataRsp := msg
-
-		idx := m.findTransactionByBottomID(dataRsp.RspTo)
-		m.comp.Ports.Bottom.RetrieveIncoming()
-
-		if idx < 0 {
-			return true
-		}
-
-		trans := &m.comp.State.Transactions[idx]
-		trans.HasRsp = true
-		// The bottom unit acknowledged the write subtask this transaction
-		// dispatched.
-		m.comp.TaskTracker().AddMilestone(tasks.Milestone{
-			TaskID: trans.RecvTaskID,
-			Kind:   tasks.MilestoneKindSubTask,
-			What:   m.comp.Ports.Bottom.Name(),
-		})
-		m.comp.TaskTracker().EndReqOut(trans.SendTaskID)
-		return true
-	default:
+	idx := m.findTransactionByBottomID(msg.RspTo)
+	if idx < 0 {
 		m.comp.Ports.Bottom.RetrieveIncoming()
 		return true
 	}
+	trans := &m.comp.State.Transactions[idx]
+	kind := tasks.MilestoneKindSubTask
+	switch payload := msg.Payload.(type) {
+	case memprotocol.DataReadyRsp:
+		if !trans.IsRead {
+			panic("rob: data-ready response for a write request")
+		}
+		trans.RspData = payload.Data
+		kind = tasks.MilestoneKindData
+	case memprotocol.WriteDoneRsp:
+		if trans.IsRead {
+			panic("rob: write-done response for a read request")
+		}
+	default:
+		panic("rob: unsupported response to an outstanding request")
+	}
+	m.comp.Ports.Bottom.RetrieveIncoming()
+	trans.HasRsp = true
+	m.comp.TaskTracker().AddMilestone(tasks.Milestone{
+		TaskID: trans.RecvTaskID, Kind: kind, What: m.comp.Ports.Bottom.Name(),
+	})
+	m.comp.TaskTracker().EndReqOut(trans.SendTaskID)
+	return true
 }
 
 // retire returns one ordinary reply or the complete, ready head group. Width
@@ -262,9 +248,11 @@ func (m *middleware) retire(budget int) int {
 		for i := range replies {
 			replies[i] = m.buildTopRsp(tx[i], src)
 		}
-		reply := batchprotocol.New(c.NewID(), replies)
-		reply.RspTo = tx[0].BatchID
-		c.Ports.Top.Send(reply)
+		if tx[0].IsRead {
+			c.Ports.Top.Send(batchmemprotocol.NewDataReadyRsp(c.NewID(), tx[0].BatchID, replies))
+		} else {
+			c.Ports.Top.Send(batchmemprotocol.NewWriteDoneRsp(c.NewID(), tx[0].BatchID, replies))
+		}
 	} else {
 		c.Ports.Top.Send(m.buildTopRsp(tx[0], src))
 	}

@@ -1485,8 +1485,9 @@ translate again. See the
 
 ## Optional batched ROB requests
 
-An existing ROB can keep receiving ordinary memory requests. To issue several
-together, send `batchprotocol.New(s.NewID(), requests)` to its top port.
+An existing ROB can keep receiving ordinary memory requests. To issue reads
+together, send `batchmemprotocol.NewReadReq(s.NewID(), reads)` to its top port.
+Use `NewWriteReq` for writes. Each batch carries one kind of memory operation.
 Configure `NumReqPerCycle` and `BufferSize` to fit the largest batch.
 Set `BatchResponses` only if the upstream consumer accepts grouped replies.
 The downstream memory or address translator receives ordinary requests.

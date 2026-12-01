@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	_ "github.com/sarchlab/akita/v5/internal/nocacceptance"
+	_ "github.com/sarchlab/akita/v5/mem/batchmemprotocol"
 	_ "github.com/sarchlab/akita/v5/mem/datamoverprotocol"
 	_ "github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	_ "github.com/sarchlab/akita/v5/mem/memprotocol"
@@ -15,7 +16,6 @@ import (
 	_ "github.com/sarchlab/akita/v5/mem/vm/pagetableprotocol"
 	_ "github.com/sarchlab/akita/v5/noc/packetization"
 	"github.com/sarchlab/akita/v5/sim/messaging"
-	_ "github.com/sarchlab/akita/v5/sim/messaging/batchprotocol"
 	"golang.org/x/tools/go/packages"
 )
 

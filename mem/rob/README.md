@@ -15,8 +15,9 @@ a budget of `NumReqPerCycle` entries per tick. Newly admitted requests may
 issue that tick. A reply recorded this tick can retire on the next tick.
 
 Both `NumReqPerCycle` and `BufferSize` must be positive.
-The top port accepts ordinary reads and writes and envelopes built with
-`batchprotocol.New`. One envelope occupies one port slot. Admission reserves
+The top port accepts ordinary reads and writes, homogeneous read batches built
+with `batchmemprotocol.NewReadReq`, and homogeneous write batches built with
+`batchmemprotocol.NewWriteReq`. One envelope occupies one port slot. Admission reserves
 one ROB entry per member and requires room and admission budget for the
 entire batch. With width four, two pairs can enter in one tick; a pair
 followed by a triple leaves the triple queued for the next tick. An empty
@@ -35,7 +36,9 @@ By default, each head entry returns an individual reply. Set
 batch. The ROB waits until the whole head group is ready, the retirement
 budget fits it, and the top port has one free outgoing slot. The envelope's
 `RspTo` identifies the original batch; each member's `RspTo` identifies its
-original request. A batch of one receives a batch of one. An ordinary request
+original request. Read batches receive `BatchDataReadyRsp`; write batches
+receive `BatchWriteDoneRsp`. The ROB rejects a downstream acknowledgment of
+the wrong kind before completing that entry. A batch of one receives a batch of one. An ordinary request
 always receives an ordinary reply.
 
 ## Key Types
@@ -98,7 +101,8 @@ topPort := reorderBuffer.Ports.Top
 
 - **Top** — accepts `memprotocol.ReadReq` and `memprotocol.WriteReq`, returns
   `memprotocol.DataReadyRsp` and `memprotocol.WriteDoneRsp` in arrival order.
-  The `batchprotocol.responder` role also permits batched requests and replies.
+  The [batch memory protocol](../batchmemprotocol/README.md) allows scalar
+  replies or homogeneous response batches on this port.
 - **Bottom** — sends shadow `memprotocol.ReadReq`/`memprotocol.WriteReq` to the `Bottom` and
   receives `memprotocol.DataReadyRsp`/`memprotocol.WriteDoneRsp`.
 - **Control** — accepts `memcontrolprotocol.Req` for pause, drain, enable and reset, returns `memcontrolprotocol.Rsp`.
