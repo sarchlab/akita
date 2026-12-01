@@ -26,13 +26,11 @@ type transactionState struct {
 	RecvTaskID uint64 `json:"recv_task_id"`
 	SendTaskID uint64 `json:"send_task_id"`
 
-	// ReqFromTopID is the ID of the original request received on the Top port.
-	// The response sent back to the top sets RspTo to this value so it can be
-	// matched with the original requester's bookkeeping.
+	// ReqFromTopID is the ID of a member in the incoming Top batch.
+	// The corresponding response member sets RspTo to this ID.
 	ReqFromTopID uint64 `json:"req_from_top_id"`
 
-	// ReqFromTopSrc is the source port of the original request, used as the
-	// destination of the response.
+	// ReqFromTopSrc is the source port shared by the incoming members.
 	ReqFromTopSrc messaging.RemotePort `json:"req_from_top_src"`
 
 	// ReqToBottomID is the ID of the shadow request the reorder buffer sent to

@@ -312,6 +312,97 @@ func TestWriteBatchRetirement(t *testing.T) {
 	require.Empty(t, c.State.Transactions)
 }
 
+func TestPauseAndRestorePartiallyIssuedWriteBatch(t *testing.T) {
+	simulation, c := batchROB(t, 4, 1)
+	writes := []messaging.Msg{read(c, 0), read(c, 0)}
+	for i := range writes {
+		writes[i].Payload = memprotocol.WriteReq{Address: uint64(8 * i), PID: 3,
+			Data: []byte{byte(i + 7), 9}, DirtyMask: []bool{i == 0, i == 1}}
+	}
+	group := batchmemprotocol.NewWriteReq(c.NewID(), writes)
+	c.Ports.Top.Deliver(group)
+	modelingtest.Tick(c)
+	first := take(t, c.Ports.Bottom)
+	require.Equal(t, writes[0].Payload, first.Payload)
+
+	control := func(cmd memcontrolprotocol.Command) {
+		req := messaging.Msg{ID: c.NewID(), Src: "CP", Dst: c.Ports.Control.AsRemote(),
+			Payload: memcontrolprotocol.Req{Command: cmd}}
+		c.Ports.Control.Deliver(req)
+		modelingtest.Tick(c)
+		require.Equal(t, req.ID, take(t, c.Ports.Control).RspTo)
+	}
+	ack := func(req messaging.Msg) {
+		c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), Src: c.Spec.Bottom,
+			Dst: c.Ports.Bottom.AsRemote(), RspTo: req.ID, Payload: memprotocol.WriteDoneRsp{}})
+	}
+	control(memcontrolprotocol.CmdPause)
+	ack(first)
+	path := filepath.Join(t.TempDir(), "paused-write.tar.gz")
+	require.NoError(t, simulation.SaveCheckpoint(path))
+	simulation, c = batchROB(t, 4, 1)
+	require.NoError(t, simulation.LoadCheckpoint(path))
+	modelingtest.Tick(c)
+	require.Len(t, c.State.Pending, 1)
+	require.Equal(t, 1, c.Ports.Bottom.IncomingBuf().Size())
+	require.Zero(t, c.Ports.Bottom.OutgoingBuf().Size())
+
+	control(memcontrolprotocol.CmdEnable)
+	second := take(t, c.Ports.Bottom)
+	require.Equal(t, writes[1].Payload, second.Payload)
+	ack(second)
+	modelingtest.Tick(c)
+	modelingtest.Tick(c)
+	response := take(t, c.Ports.Top)
+	require.Equal(t, group.ID, response.RspTo)
+	members := response.Payload.(batchmemprotocol.BatchWriteDoneRsp).Members
+	require.Len(t, members, len(writes))
+	for i, member := range members {
+		require.Equal(t, writes[i].ID, member.RspTo)
+	}
+}
+
+type issueEvent struct {
+	parent uint64
+	what   string
+}
+
+type issueTrace struct {
+	tasks.NopObserver
+	events []issueEvent
+}
+
+func (r *issueTrace) TaskStarted(task tasks.Task) {
+	if task.Kind == tasks.KindReqOut {
+		r.events = append(r.events, issueEvent{task.ParentID, tasks.KindReqOut})
+	}
+}
+
+func (r *issueTrace) MilestoneAdded(ms tasks.Milestone) {
+	if ms.Kind == tasks.MilestoneKindNetworkBusy {
+		r.events = append(r.events, issueEvent{ms.TaskID, ms.What})
+	}
+}
+
+func TestPartialIssueTracesEachBottomSend(t *testing.T) {
+	_, c := batchROB(t, 4, 1)
+	trace := &issueTrace{}
+	c.TaskTracker().Subscribe(trace, c)
+	c.Ports.Top.Deliver(batch(c, 1, 2))
+	modelingtest.Tick(c)
+	first, second := c.State.Transactions[0].RecvTaskID, c.State.Transactions[1].RecvTaskID
+	want := []issueEvent{
+		{first, c.Ports.Bottom.Name()}, {first, tasks.KindReqOut},
+		{second, c.Ports.Bottom.Name()}, {second, tasks.KindReqOut},
+	}
+	require.Equal(t, want[:2], trace.events)
+	modelingtest.Tick(c) // the pending member still cannot issue
+	require.Equal(t, want[:2], trace.events)
+	take(t, c.Ports.Bottom)
+	modelingtest.Tick(c)
+	require.Equal(t, want, trace.events)
+}
+
 func TestMismatchedLowerReplyDoesNotCompleteRequest(t *testing.T) {
 	for _, reqPayload := range []any{memprotocol.ReadReq{}, memprotocol.WriteReq{}} {
 		_, c := batchROB(t, 4, 2)

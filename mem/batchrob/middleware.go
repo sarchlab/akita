@@ -141,6 +141,9 @@ func (m *middleware) issuePending(budget int) int {
 		}
 		t := &state.Transactions[first+issued]
 		t.ReqToBottomID = shadow.ID
+		c.TaskTracker().AddMilestone(tasks.Milestone{
+			TaskID: t.RecvTaskID, Kind: tasks.MilestoneKindNetworkBusy, What: c.Ports.Bottom.Name(),
+		})
 		t.SendTaskID = c.TaskTracker().StartReqOut(c, shadow, t.RecvTaskID)
 		c.Ports.Bottom.Send(shadow)
 		issued++
