@@ -16,7 +16,8 @@ type SetIndexing struct {
 	Mapping SetMapping `json:"mapping"`
 	// LineStride is the distance, in global cache lines, between successive
 	// slice-local lines for modulo indexing. Use 1 for a single cache or N
-	// for a router striping individual lines across N slices.
+	// for a router striping individual lines across N slices. A stride that
+	// disagrees with the routing can leave sets unreachable.
 	LineStride uint64 `json:"line_stride"`
 }
 

@@ -97,8 +97,7 @@ func TestCacheArbitrationSchema(t *testing.T) {
 		}
 	}
 
-	t.Log("both caches expose the same documented tag-bank, window, queue-capacity, and pipeline-stall settings, " +
-		"all defaulting to the zero value")
+	t.Log("both caches default to hash set indexing and zero-valued arbitration settings")
 }
 
 func TestMMUCachePeerAddressesInSpec(t *testing.T) {

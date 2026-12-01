@@ -94,8 +94,9 @@ type MSHRState struct {
 | `DirectoryFindVictim(ds, numSets, blockSize, addr)` | Pick an eviction victim in LRU order, skipping locked ways and ways with `ReadCount > 0`. |
 | `DirectoryVisit(ds, setID, wayID)` | Move a way to the MRU position. |
 
-`DirectoryLookup` maps an address to a set via
-`addr / blockSize % numSets` and matches on `IsValid && Tag == addr && PID`.
+`DirectoryLookup` selects the set using the default hash (`DirectorySetID`).
+`SetIndexing.Lookup` uses the configured mapping. Both look for a valid block
+with the requested address and PID in the selected set.
 
 ## MSHR Operations
 

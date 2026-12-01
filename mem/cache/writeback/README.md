@@ -70,8 +70,9 @@ type Spec struct {
     // Routing is read directly from Spec.
     Bottom mem.AddressMapper // destinations, interleaving, optional range/fallback
 
+    SetIndexing cache.SetIndexing // omitted mapping uses the default hash
+
     // Optional arbitration settings; zero values keep the previous timing.
-    SetIndexing cache.SetIndexing // directory set mapping
     TagBanks cache.TagBanks // tag lookup ports per bank
     DirAdmitWindow, DirIssueWindow   int
     BankAdmitWindow, BankIssueWindow int
