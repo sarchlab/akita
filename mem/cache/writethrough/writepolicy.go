@@ -317,7 +317,7 @@ func (d *directory) writethroughPartialWriteMiss(
 		return issueBlocked
 	}
 
-	victimSetID, victimWayID := cache.DirectoryFindVictim(
+	victimSetID, victimWayID := spec.SetIndexing.FindVictim(
 		&next.DirectoryState, spec.NumSets, int(blockSize), cacheLineID)
 	victim := &next.DirectoryState.Sets[victimSetID].Blocks[victimWayID]
 	if victim.ReadCount > 0 || victim.IsLocked {
@@ -358,7 +358,7 @@ func (d *directory) writethroughFullLineWriteMiss(
 	cacheLineID := addr / blockSize * blockSize
 	next := &d.cache.comp.State
 
-	victimSetID, victimWayID := cache.DirectoryFindVictim(
+	victimSetID, victimWayID := spec.SetIndexing.FindVictim(
 		&next.DirectoryState, spec.NumSets, int(blockSize), cacheLineID)
 
 	// Install the line via the shared core, not writethroughWriteHit: this is a

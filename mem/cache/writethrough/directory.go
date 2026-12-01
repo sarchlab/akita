@@ -217,7 +217,7 @@ func (d *directory) waitsForLine(trans *transactionState, blocked *cache.Blocked
 		return true
 	}
 
-	if !cache.LineHazard(&next.DirectoryState, &next.MSHRState,
+	if !spec.SetIndexing.LineHazard(&next.DirectoryState, &next.MSHRState,
 		spec.NumSets, spec.blockSize(), pid, line, trans.HasWrite) {
 		return false
 	}
@@ -255,7 +255,8 @@ func (d *directory) issue(trans *transactionState, transIdx int) issueOutcome {
 	if trans.MaintenanceLookup {
 		spec := d.cache.comp.Spec
 		next := &d.cache.comp.State
-		next.Maintenance.VisitLine(&next.DirectoryState, spec.blockSize(), trans.LookupAddress, maintenance.Invalidate)
+		next.Maintenance.VisitLine(&next.DirectoryState, spec.SetIndexing, spec.blockSize(),
+			trans.LookupAddress, maintenance.Invalidate)
 		next.Maintenance.LookupsInFlight--
 		trans.Removed = true
 
@@ -283,7 +284,7 @@ func (d *directory) processRead(trans *transactionState, transIdx int) bool {
 		return d.processMSHRHit(trans, entryIdx, transIdx)
 	}
 
-	setID, wayID, found := cache.DirectoryLookup(
+	setID, wayID, found := spec.SetIndexing.Lookup(
 		&next.DirectoryState, spec.NumSets, int(blockSize),
 		pid, cacheLineID)
 	if found && next.DirectoryState.Sets[setID].Blocks[wayID].IsValid {
@@ -361,7 +362,7 @@ func (d *directory) processReadMiss(trans *transactionState, transIdx int) bool 
 	cacheLineID := addr / blockSize * blockSize
 	next := &d.cache.comp.State
 
-	victimSetID, victimWayID := cache.DirectoryFindVictim(
+	victimSetID, victimWayID := spec.SetIndexing.FindVictim(
 		&next.DirectoryState, spec.NumSets, int(blockSize), cacheLineID)
 	victim := &next.DirectoryState.Sets[victimSetID].Blocks[victimWayID]
 	if victim.IsLocked || victim.ReadCount > 0 {
@@ -411,7 +412,7 @@ func (d *directory) processWrite(trans *transactionState, transIdx int) issueOut
 		return issueBlocked
 	}
 
-	setID, wayID, found := cache.DirectoryLookup(
+	setID, wayID, found := spec.SetIndexing.Lookup(
 		&next.DirectoryState, spec.NumSets, int(blockSize),
 		pid, cacheLineID)
 	if found && next.DirectoryState.Sets[setID].Blocks[wayID].IsValid {

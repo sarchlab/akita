@@ -114,7 +114,7 @@ func (ds *directoryStage) waitsForLine(trans *transactionState, blocked *cache.B
 		return true
 	}
 
-	if !cache.LineHazard(&next.DirectoryState, &next.MSHRState,
+	if !spec.SetIndexing.LineHazard(&next.DirectoryState, &next.MSHRState,
 		spec.NumSets, 1<<spec.Log2BlockSize, pid, line, trans.HasWrite) {
 		return false
 	}
@@ -245,7 +245,7 @@ func (ds *directoryStage) doRead(transIdx int, trans *transactionState) bool {
 		return ds.handleReadMSHRHit(transIdx, trans, mshrIdx)
 	}
 
-	setID, wayID, blockFound := cache.DirectoryLookup(
+	setID, wayID, blockFound := spec.SetIndexing.Lookup(
 		&next.DirectoryState,
 		spec.NumSets, 1<<spec.Log2BlockSize,
 		trans.ReadPID, cachelineID)
@@ -308,7 +308,7 @@ func (ds *directoryStage) handleReadMiss(transIdx int, trans *transactionState) 
 	}
 
 	blockSize := 1 << spec.Log2BlockSize
-	victimSetID, victimWayID := cache.DirectoryFindVictim(
+	victimSetID, victimWayID := spec.SetIndexing.FindVictim(
 		&next.DirectoryState,
 		spec.NumSets, blockSize,
 		cacheLineID)
@@ -360,7 +360,7 @@ func (ds *directoryStage) doWrite(transIdx int, trans *transactionState) bool {
 		return ok
 	}
 
-	setID, wayID, blockFound := cache.DirectoryLookup(
+	setID, wayID, blockFound := spec.SetIndexing.Lookup(
 		&next.DirectoryState,
 		spec.NumSets, 1<<spec.Log2BlockSize,
 		trans.WritePID, cachelineID)
@@ -433,7 +433,7 @@ func (ds *directoryStage) writeFullLineMiss(transIdx int, trans *transactionStat
 	cachelineID, _ := getCacheLineID(trans.WriteAddress, spec.Log2BlockSize)
 
 	blockSize := 1 << spec.Log2BlockSize
-	victimSetID, victimWayID := cache.DirectoryFindVictim(
+	victimSetID, victimWayID := spec.SetIndexing.FindVictim(
 		&next.DirectoryState,
 		spec.NumSets, blockSize,
 		cachelineID)
@@ -460,7 +460,7 @@ func (ds *directoryStage) writePartialLineMiss(transIdx int, trans *transactionS
 	}
 
 	blockSize := 1 << spec.Log2BlockSize
-	victimSetID, victimWayID := cache.DirectoryFindVictim(
+	victimSetID, victimWayID := spec.SetIndexing.FindVictim(
 		&next.DirectoryState,
 		spec.NumSets, blockSize,
 		cachelineID)

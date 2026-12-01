@@ -295,3 +295,34 @@ func TestDirectoryReset_Overwrite(t *testing.T) {
 		t.Error("block tag should be zero after reset")
 	}
 }
+
+// A contiguous 4 MiB working set must fit exactly in 16 line-striped slices
+// of 128 sets, 16 ways and 128-byte lines.
+func TestSliceLocalDirectoryCapacity(t *testing.T) {
+	const slices, sets, ways, block = 16, 128, 16, 128
+	index := SetIndexing{InterleavedSlices: slices}
+	var directories [slices]DirectoryState
+	for i := range directories {
+		DirectoryReset(&directories[i], sets, ways, block)
+	}
+	const lines = slices * sets * ways
+	for lap := 0; lap < 2; lap++ {
+		for i := 0; i < lines; i++ {
+			// An odd stride visits every line in the power-of-two working set once.
+			line := (i * 113) % lines
+			addr := uint64(line * block)
+			ds := &directories[line%slices]
+			set, way, ok := index.Lookup(ds, sets, block, 1, addr)
+			if ok != (lap == 1) {
+				t.Fatalf("lap %d line %d: hit=%v", lap+1, line, ok)
+			}
+			if !ok {
+				set, way = index.FindVictim(ds, sets, block, addr)
+				b := &ds.Sets[set].Blocks[way]
+				b.Tag, b.PID, b.IsValid = addr, 1, true
+			}
+			DirectoryVisit(ds, set, way)
+		}
+	}
+	t.Logf("all %d lines hit on the second pass", lines)
+}

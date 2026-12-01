@@ -127,12 +127,14 @@ func (s *State) Resume(dir *queueing.Buffer[int]) bool {
 // VisitLine visits matching resident ways in the indexed set. A zero PID
 // selects all address spaces, so more than one way can match the same tag.
 // In a set sweep, addr is the set index and every line of the range matches.
-func (s *State) VisitLine(ds *cache.DirectoryState, blockSize int, addr uint64, visit func(*cache.BlockState)) {
+func (s *State) VisitLine(
+	ds *cache.DirectoryState, index cache.SetIndexing, blockSize int, addr uint64, visit func(*cache.BlockState),
+) {
 	var setID int
 	if s.SweepSets {
 		setID = int(addr)
 	} else {
-		setID = cache.DirectorySetID(addr, blockSize, len(ds.Sets))
+		setID = index.SetID(addr, blockSize, len(ds.Sets))
 	}
 	blocks := ds.Sets[setID].Blocks
 	for i := range blocks {

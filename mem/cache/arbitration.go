@@ -78,11 +78,23 @@ func LineHazard(
 	addr uint64,
 	isWrite bool,
 ) bool {
+	return (SetIndexing{}).LineHazard(ds, ms, numSets, blockSize, pid, addr, isWrite)
+}
+
+// LineHazard checks the configured set for a conflicting access.
+func (index SetIndexing) LineHazard(
+	ds *DirectoryState,
+	ms *MSHRState,
+	numSets, blockSize int,
+	pid vm.PID,
+	addr uint64,
+	isWrite bool,
+) bool {
 	if _, found := MSHRQuery(ms, pid, addr); found {
 		return false
 	}
 
-	setID, wayID, found := DirectoryLookup(ds, numSets, blockSize, pid, addr)
+	setID, wayID, found := index.Lookup(ds, numSets, blockSize, pid, addr)
 	if !found {
 		return false
 	}

@@ -530,3 +530,24 @@ func TestInvalidArbitrationSettings(t *testing.T) {
 	spec.DirIssueWindow, spec.DirIssueQueueCapacity = 64, 2
 	require.NoError(t, validateSpec(spec), "a window deeper than its queue is allowed")
 }
+
+func TestSliceLocalFillAndInvalidate(t *testing.T) {
+	spec := arbSpec(arbPolicies[0])
+	spec.SetIndexing.InterleavedSlices = 4
+	r := newArbRig(t, spec)
+	r.prime(lineA, lineB)
+	r.invalidate(100, lineB)
+	r.get(110, "retained", lineA)
+	r.run()
+	requireFilled(t, r.results()["retained"].data, lowerValue(lineA))
+	require.Len(t, r.ctrlCycles, 1)
+	ds := &r.comp.State.DirectoryState
+	for _, tc := range []struct {
+		addr     uint64
+		resident bool
+	}{{lineA, true}, {lineB, false}} {
+		set, _, found := spec.SetIndexing.Lookup(ds, spec.NumSets, arbLine, 0, tc.addr)
+		require.Equal(t, int(tc.addr/arbLine/4)%spec.NumSets, set)
+		require.Equal(t, tc.resident, found)
+	}
+}

@@ -44,6 +44,9 @@ type Spec struct {
 	DirectoryWidth int `json:"directory_width"`
 	BankWidth      int `json:"bank_width"`
 
+	// SetIndexing selects the directory set for each line. Zero uses the default hash.
+	SetIndexing cache.SetIndexing `json:"set_indexing"`
+
 	// TagBanks limits the tag lookups that start per cycle, per tag bank. The
 	// zero value disables it.
 	TagBanks cache.TagBanks `json:"tag_banks"`

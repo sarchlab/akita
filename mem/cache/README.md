@@ -17,6 +17,26 @@ coalesce outstanding misses. All state is plain JSON-serializable data (no
 pointers or interfaces), so it satisfies `modeling.ValidateState` and can be
 checkpointed.
 
+## Directory set indexing
+
+Both cache components keep the default address hash when
+`Spec.SetIndexing.InterleavedSlices` is zero. For a router that stripes
+individual cache lines across 16 slices, configure each slice with:
+
+```go
+spec := writeback.DefaultSpec()
+spec.SetIndexing.InterleavedSlices = 16
+```
+
+Given `line = address / lineSize`, the router selects `line % 16` and the
+directory selects `(line / 16) % NumSets`. Each slice thus uses consecutive
+sets for consecutive lines routed to it. A value of one selects ordinary
+modulo indexing on a single slice. The option applies to lookup, allocation,
+hazard detection and targeted maintenance. Configure the upstream routing and
+tag-bank arbitration separately. Legacy directory helper functions retain hash
+indexing; custom cache components can call the methods on `cache.SetIndexing`
+to use the policy in their own Spec.
+
 ## Key Types
 
 ### Directory state
