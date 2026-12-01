@@ -295,3 +295,61 @@ func TestDirectoryReset_Overwrite(t *testing.T) {
 		t.Error("block tag should be zero after reset")
 	}
 }
+
+// A contiguous 4 MiB working set must fit exactly in 16 line-striped slices
+// of 128 sets, 16 ways and 128-byte lines.
+func TestSliceLocalDirectoryCapacity(t *testing.T) {
+	const slices, sets, ways, block = 16, 128, 16, 128
+	index := SetIndexing{Mapping: SetMappingModulo, LineStride: slices}
+	var directories [slices]DirectoryState
+	for i := range directories {
+		DirectoryReset(&directories[i], sets, ways, block)
+	}
+	const lines = slices * sets * ways
+	for lap := 0; lap < 2; lap++ {
+		for i := 0; i < lines; i++ {
+			// An odd stride visits every line in the power-of-two working set once.
+			line := (i * 113) % lines
+			addr := uint64(line * block)
+			ds := &directories[line%slices]
+			set, way, ok := index.Lookup(ds, sets, block, 1, addr)
+			if ok != (lap == 1) {
+				t.Fatalf("lap %d line %d: hit=%v", lap+1, line, ok)
+			}
+			if !ok {
+				set, way = index.FindVictim(ds, sets, block, addr)
+				b := &ds.Sets[set].Blocks[way]
+				b.Tag, b.PID, b.IsValid = addr, 1, true
+			}
+			DirectoryVisit(ds, set, way)
+		}
+	}
+	t.Logf("all %d lines hit on the second pass", lines)
+}
+
+func TestSetIndexingMapping(t *testing.T) {
+	const addr, block, sets = 448, 64, 16
+	for _, tc := range []struct {
+		index SetIndexing
+		want  int
+	}{
+		{SetIndexing{}, DirectorySetID(addr, block, sets)},
+		{SetIndexing{Mapping: SetMappingHash}, DirectorySetID(addr, block, sets)},
+		{SetIndexing{Mapping: SetMappingModulo, LineStride: 1}, 7},
+		{SetIndexing{Mapping: SetMappingModulo, LineStride: 3}, 2},
+	} {
+		if err := tc.index.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if got := tc.index.SetID(addr, block, sets); got != tc.want {
+			t.Errorf("%+v: got set %d, want %d", tc.index, got, tc.want)
+		}
+	}
+	for _, bad := range []SetIndexing{
+		{Mapping: "typo"}, {LineStride: 4}, {Mapping: SetMappingHash, LineStride: 1}, {Mapping: SetMappingModulo},
+	} {
+		if bad.Validate() == nil {
+			t.Errorf("unexpectedly accepted %+v", bad)
+		}
+	}
+}

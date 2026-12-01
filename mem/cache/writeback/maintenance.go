@@ -82,16 +82,17 @@ func (ds *directoryStage) processMaintenanceLookup(t *transactionState) {
 	c := ds.cache.comp
 	s := &c.State
 	op := &s.Maintenance
-	op.VisitLine(&s.DirectoryState, 1<<c.Spec.Log2BlockSize, t.LookupAddress, func(block *cache.BlockState) {
-		if op.Command == memcontrolprotocol.CmdInvalidate {
-			maintenance.Invalidate(block)
-		} else if block.IsDirty {
-			// A concurrent miss in the same set must not replace this way
-			// while its bank read and writeback are in progress.
-			block.IsLocked = true
-			s.FlusherBlockToEvictRefs = append(s.FlusherBlockToEvictRefs, blockRef{SetID: block.SetID, WayID: block.WayID})
-		}
-	})
+	op.VisitLine(&s.DirectoryState, c.Spec.SetIndexing, 1<<c.Spec.Log2BlockSize, t.LookupAddress,
+		func(block *cache.BlockState) {
+			if op.Command == memcontrolprotocol.CmdInvalidate {
+				maintenance.Invalidate(block)
+			} else if block.IsDirty {
+				// A concurrent miss in the same set must not replace this way
+				// while its bank read and writeback are in progress.
+				block.IsLocked = true
+				s.FlusherBlockToEvictRefs = append(s.FlusherBlockToEvictRefs, blockRef{SetID: block.SetID, WayID: block.WayID})
+			}
+		})
 	ds.endDirPipeline(t)
 	t.Removed = true
 	op.LookupsInFlight--

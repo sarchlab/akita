@@ -70,6 +70,8 @@ type Spec struct {
     // Routing is read directly from Spec.
     Bottom mem.AddressMapper // destinations, interleaving, optional range/fallback
 
+    SetIndexing cache.SetIndexing // omitted mapping uses the default hash
+
     // Optional arbitration settings; zero values keep the previous timing.
     TagBanks cache.TagBanks // tag lookup ports per bank
     DirAdmitWindow, DirIssueWindow   int
@@ -207,6 +209,8 @@ ports) and let a stage serve the oldest entry that can proceed among the first
 entries of a queue. Every zero value keeps the default behavior and timing.
 
 ### Tag banks
+
+For set placement, see [directory set indexing](../README.md#directory-set-indexing).
 
 `TagBanks` models the lookup ports of the tag array. A directory lookup needs
 a port of the tag bank that holds its line's tag, and each bank starts

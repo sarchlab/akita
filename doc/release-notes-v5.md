@@ -455,6 +455,13 @@ best effort: if it decodes, it is used; otherwise loading reports an error.
 - Loading a checkpoint saved by an earlier release is best effort, like any
   checkpoint from a different executable.
 
+## Cache directory set indexing
+
+Select `Spec.SetIndexing.Mapping = cache.SetMappingModulo` and configure
+`LineStride` to use slice-local modulo indexing in either cache. Existing
+configurations keep the default address hash. See
+[directory set indexing](../mem/cache/README.md#directory-set-indexing).
+
 ## Cache directory and bank arbitration (#635, #636)
 
 The write-through cache (all three write policies) and the write-back cache

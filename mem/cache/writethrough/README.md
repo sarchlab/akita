@@ -48,7 +48,7 @@ handles the commands on the `Control` port (see [Ports](#ports)).
 - **Spec** — immutable config: `Freq`, `Log2BlockSize`, `NumWays`,
   `NumSets`, `NumBanks`, `NumMSHREntries`, `NumReqPerCycle`,
   `MaxInFlightRequests`, `BankLatency`, `DirLatency`, `WritePolicy`, the
-  address-mapper fields, and the optional
+  address-mapper fields, [`SetIndexing`](../README.md#directory-set-indexing), and the optional
   [arbitration settings](#directory-and-bank-arbitration): `TagBanks`, the four
   `...Window` fields, the four `...QueueCapacity` fields, and the two
   `...PipelineStall` fields. `NumSets` specifies the directory geometry;
