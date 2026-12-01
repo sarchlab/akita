@@ -69,7 +69,10 @@ func TestBatchesAcrossDirectLink(t *testing.T) {
 	require.IsType(t, memprotocol.ReadReq{}, got.Payload.(batchmemprotocol.BatchReadReq).Members[0].Payload)
 	rsp := messaging.Msg{ID: s.NewID(), Src: b.AsRemote(), Dst: a.AsRemote(),
 		RspTo: read.ID, Payload: memprotocol.DataReadyRsp{Data: []byte{1}}}
-	b.Send(rsp)
+	secondRsp := rsp
+	secondRsp.ID, secondRsp.RspTo = s.NewID(), secondRead.ID
+	grouped := batchmemprotocol.NewDataReadyRsp(s.NewID(), first.ID, []messaging.Msg{rsp, secondRsp})
+	b.Send(grouped)
 	require.NoError(t, s.Run())
 	got, ok = b.RetrieveIncoming()
 	require.True(t, ok)
@@ -77,7 +80,7 @@ func TestBatchesAcrossDirectLink(t *testing.T) {
 	require.IsType(t, memprotocol.WriteReq{}, got.Payload.(batchmemprotocol.BatchWriteReq).Members[0].Payload)
 	got, ok = a.RetrieveIncoming()
 	require.True(t, ok)
-	require.Equal(t, rsp, got)
+	require.Equal(t, grouped, got)
 	require.Zero(t, a.OutgoingBuf().Size())
 	require.Zero(t, b.IncomingBuf().Size())
 }
@@ -115,8 +118,8 @@ func TestConstructorRejectsInvalidMembers(t *testing.T) {
 func TestTypedBatchCodecAndRoles(t *testing.T) {
 	require.ElementsMatch(t, []any{batchmemprotocol.BatchReadReq{}, batchmemprotocol.BatchWriteReq{}},
 		batchmemprotocol.Requester.Sends())
-	require.ElementsMatch(t, []any{memprotocol.DataReadyRsp{}, memprotocol.WriteDoneRsp{},
-		batchmemprotocol.BatchDataReadyRsp{}, batchmemprotocol.BatchWriteDoneRsp{}}, batchmemprotocol.Responder.Sends())
+	require.ElementsMatch(t, []any{batchmemprotocol.BatchDataReadyRsp{}, batchmemprotocol.BatchWriteDoneRsp{}},
+		batchmemprotocol.Responder.Sends())
 
 	data := messaging.Msg{ID: 1, Src: "B", Dst: "A", RspTo: 17, TrafficBytes: 5,
 		Payload: memprotocol.DataReadyRsp{Data: []byte{5}}}

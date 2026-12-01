@@ -118,6 +118,10 @@ func TestInspect(t *testing.T) {
 		checkGolden(t, byPkg, modulePath+"/mem/rob", "rob.golden.json")
 	})
 
+	t.Run("batchrob matches golden", func(t *testing.T) {
+		checkGolden(t, byPkg, modulePath+"/mem/batchrob", "batchrob.golden.json")
+	})
+
 	t.Run("fullcomp matches golden", func(t *testing.T) {
 		checkGolden(t, byPkg, fixturePath("fullcomp"), "fullcomp.golden.json")
 	})
@@ -477,7 +481,7 @@ func declaresDefinition(t *testing.T, path string) bool {
 func fixturePatterns(t *testing.T) []string {
 	t.Helper()
 
-	patterns := []string{modulePath + "/mem/rob", modulePath + "/sim/timing"}
+	patterns := []string{modulePath + "/mem/rob", modulePath + "/mem/batchrob", modulePath + "/sim/timing"}
 	fixtures, err := os.ReadDir("testdata/fixtures")
 	if err != nil {
 		t.Fatal(err)

@@ -1,7 +1,6 @@
 package rob
 
 import (
-	"github.com/sarchlab/akita/v5/mem/batchmemprotocol"
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
@@ -35,12 +34,10 @@ func (m *middleware) runPipeline() bool {
 	madeProgress := false
 	width := m.comp.Spec.NumReqPerCycle
 
-	for remaining := width; remaining > 0; {
-		retired := m.retire(remaining)
-		if retired == 0 {
+	for i := 0; i < width; i++ {
+		if !m.bottomUp() {
 			break
 		}
-		remaining -= retired
 		madeProgress = true
 	}
 
@@ -51,130 +48,86 @@ func (m *middleware) runPipeline() bool {
 		madeProgress = true
 	}
 
-	return m.topDown() || madeProgress
-}
-
-// topDown spends separate per-cycle admission and downstream issue budgets.
-// Already admitted work can issue during Drain; new admissions require Enable.
-func (m *middleware) topDown() bool {
-	width := m.comp.Spec.NumReqPerCycle
-	issued := m.issuePending(width)
-	admitted := 0
-	for m.comp.State.ControlState == controlStateEnabled && admitted < width {
-		n := m.admit(width-admitted, width-issued)
-		if n == 0 {
+	for i := 0; i < width; i++ {
+		if !m.topDown() {
 			break
 		}
-		admitted += n
-		issued += m.issuePending(width - issued)
+		madeProgress = true
 	}
-	return issued > 0 || admitted > 0
+
+	return madeProgress
 }
 
-func (m *middleware) admit(budget, issueBudget int) int {
-	c := m.comp
-	msg, ok := c.Ports.Top.PeekIncoming()
+// topDown pulls a request from the top, forwards a shadow request to the
+// bottom, and records the transaction in FIFO order. Skipped while not
+// Enabled so Drain and Pause stop accepting new traffic.
+//
+// Admission waits belong to the incoming-buffer task. The request task starts
+// only once both a transaction slot and the downstream port are available.
+func (m *middleware) topDown() bool {
+	state := &m.comp.State
+	if state.ControlState != controlStateEnabled {
+		return false
+	}
+
+	msg, ok := m.comp.Ports.Top.PeekIncoming()
 	if !ok {
-		return 0
+		return false
 	}
-	n, grouped := requestGroupSize(msg)
-	if n == 0 || n > c.Spec.NumReqPerCycle || n > c.Spec.BufferSize {
-		panic("rob: request group size must be positive and fit admission width and capacity")
+	req := msg
+	switch msg.Payload.(type) {
+	case memprotocol.ReadReq, memprotocol.WriteReq:
+	default:
+		panic("rob: unsupported top-port message type")
 	}
-	state := &c.State
+
 	if state.AdmissionMsgID != msg.ID {
 		state.AdmissionMsgID = msg.ID
 		state.WaitingForBottom = false
 	}
-	if n > budget || n > c.Spec.BufferSize-len(state.Transactions) {
-		return 0
+	if len(state.Transactions) >= m.comp.Spec.BufferSize {
+		return false
 	}
+
+	// A reorder-buffer entry is free: the hardware-resource wait the request
+	// spent at the head of the Top buffer is over. This admission wait belongs
+	// to the incoming-buffer task; req_in (opened at retrieve, below) covers
+	// only the processing that follows.
 	if !state.WaitingForBottom {
-		c.Ports.Top.AddIncomingMilestone(tasks.Reason(tasks.MilestoneKindHardwareResource, c.Name()+".buffer"))
+		m.comp.Ports.Top.AddIncomingMilestone(tasks.Reason(tasks.MilestoneKindHardwareResource, m.comp.Name()+".buffer"))
 		state.WaitingForBottom = true
 	}
 
-	// Ordinary traffic keeps its original coupled admission and issue timing.
-	// A batch reserves all of its entries even when only some can issue.
-	if !grouped {
-		if issueBudget == 0 || len(state.Pending) != 0 || !c.Ports.Bottom.CanSend() {
-			return 0
-		}
-		c.Ports.Top.AddIncomingMilestone(tasks.Reason(tasks.MilestoneKindNetworkBusy, c.Ports.Bottom.Name()))
+	shadow, isRead := m.buildShadowReq(
+		req, m.comp.Ports.Bottom.AsRemote(), m.comp.Spec.Bottom)
+
+	if !m.comp.Ports.Bottom.CanSend() {
+		return false
 	}
-	first := len(state.Transactions)
-	switch req := msg.Payload.(type) {
-	case batchmemprotocol.BatchReadReq:
-		for _, member := range req.Members {
-			m.reserve(member.Message(msg.Src, msg.Dst))
-		}
-	case batchmemprotocol.BatchWriteReq:
-		for _, member := range req.Members {
-			m.reserve(member.Message(msg.Src, msg.Dst))
-		}
-	default:
-		m.reserve(msg)
-	}
-	if grouped && c.Spec.BatchResponses {
-		state.Transactions[first].BatchID = msg.ID
-		state.Transactions[first].BatchSize = n
-	}
-	c.Ports.Top.RetrieveIncoming()
+
+	// The shadow request is on its way downstream: the at-head wait to send on
+	// the Bottom port is over (also on the incoming-buffer task).
+	m.comp.Ports.Top.AddIncomingMilestone(tasks.Reason(tasks.MilestoneKindNetworkBusy, m.comp.Ports.Bottom.Name()))
+
+	// Admit the request: open req_in at retrieve and record the transaction.
+	recvTaskID := m.comp.TaskTracker().StartReqIn(m.comp, req)
+	m.tagReadWrite(req, recvTaskID)
+	sendTaskID := m.comp.TaskTracker().StartReqOut(m.comp, shadow, recvTaskID)
+	m.comp.Ports.Bottom.Send(shadow)
+
+	state.Transactions = append(state.Transactions, transactionState{
+		RecvTaskID:    recvTaskID,
+		SendTaskID:    sendTaskID,
+		ReqFromTopID:  req.ID,
+		ReqFromTopSrc: req.Src,
+		ReqToBottomID: shadow.ID,
+		IsRead:        isRead,
+	})
+	m.comp.Ports.Top.RetrieveIncoming()
 	state.AdmissionMsgID = 0
 	state.WaitingForBottom = false
-	return n
-}
 
-func requestGroupSize(msg messaging.Msg) (size int, batched bool) {
-	switch req := msg.Payload.(type) {
-	case memprotocol.ReadReq, memprotocol.WriteReq:
-		return 1, false
-	case batchmemprotocol.BatchReadReq:
-		return len(req.Members), true
-	case batchmemprotocol.BatchWriteReq:
-		return len(req.Members), true
-	default:
-		panic("rob: unsupported top-port message type")
-	}
-}
-
-func (m *middleware) reserve(req messaging.Msg) {
-	c := m.comp
-	state := &c.State
-	recvTaskID := c.TaskTracker().StartReqIn(c, req)
-	m.tagReadWrite(req, recvTaskID)
-	_, isRead := req.Payload.(memprotocol.ReadReq)
-	state.Transactions = append(state.Transactions, transactionState{
-		RecvTaskID: recvTaskID, ReqFromTopID: req.ID, ReqFromTopSrc: req.Src, IsRead: isRead,
-	})
-	state.Pending = append(state.Pending, messaging.Msg{
-		ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: c.Spec.Bottom,
-		TrafficBytes: req.TrafficBytes, Payload: req.Payload,
-	})
-}
-
-func (m *middleware) issuePending(budget int) int {
-	c := m.comp
-	state := &c.State
-	first := len(state.Transactions) - len(state.Pending)
-	issued := 0
-	for _, shadow := range state.Pending {
-		if issued == budget || !c.Ports.Bottom.CanSend() {
-			break
-		}
-		t := &state.Transactions[first+issued]
-		t.ReqToBottomID = shadow.ID
-		t.SendTaskID = c.TaskTracker().StartReqOut(c, shadow, t.RecvTaskID)
-		c.Ports.Bottom.Send(shadow)
-		issued++
-	}
-	clear(state.Pending[:issued])
-	if issued == len(state.Pending) {
-		state.Pending = state.Pending[:0]
-	} else {
-		state.Pending = state.Pending[issued:]
-	}
-	return issued
+	return true
 }
 
 // parseBottom records the response that came back from the bottom unit on its
@@ -186,95 +139,153 @@ func (m *middleware) parseBottom() bool {
 		return false
 	}
 
-	idx := m.findTransactionByBottomID(msg.RspTo)
-	if idx < 0 {
+	switch content := msg.Payload.(type) {
+	case memprotocol.DataReadyRsp:
+		dataRsp := msg
+
+		idx := m.findTransactionByBottomID(dataRsp.RspTo)
+		m.comp.Ports.Bottom.RetrieveIncoming()
+
+		if idx < 0 {
+			return true
+		}
+
+		trans := &m.comp.State.Transactions[idx]
+		trans.HasRsp = true
+		trans.RspData = content.Data
+		// The bottom unit returned the data this transaction was waiting on.
+
+		m.comp.TaskTracker().AddMilestone(tasks.Milestone{
+			TaskID: trans.RecvTaskID,
+			Kind:   tasks.MilestoneKindData,
+			What:   m.comp.Ports.Bottom.Name(),
+		})
+		m.comp.TaskTracker().EndReqOut(trans.SendTaskID)
+		return true
+	case memprotocol.WriteDoneRsp:
+		dataRsp := msg
+
+		idx := m.findTransactionByBottomID(dataRsp.RspTo)
+		m.comp.Ports.Bottom.RetrieveIncoming()
+
+		if idx < 0 {
+			return true
+		}
+
+		trans := &m.comp.State.Transactions[idx]
+		trans.HasRsp = true
+		// The bottom unit acknowledged the write subtask this transaction
+		// dispatched.
+		m.comp.TaskTracker().AddMilestone(tasks.Milestone{
+			TaskID: trans.RecvTaskID,
+			Kind:   tasks.MilestoneKindSubTask,
+			What:   m.comp.Ports.Bottom.Name(),
+		})
+		m.comp.TaskTracker().EndReqOut(trans.SendTaskID)
+		return true
+	default:
 		m.comp.Ports.Bottom.RetrieveIncoming()
 		return true
 	}
-	trans := &m.comp.State.Transactions[idx]
-	kind := tasks.MilestoneKindSubTask
-	switch payload := msg.Payload.(type) {
-	case memprotocol.DataReadyRsp:
-		if !trans.IsRead {
-			panic("rob: data-ready response for a write request")
-		}
-		trans.RspData = payload.Data
-		kind = tasks.MilestoneKindData
-	case memprotocol.WriteDoneRsp:
-		if trans.IsRead {
-			panic("rob: write-done response for a read request")
-		}
-	default:
-		panic("rob: unsupported response to an outstanding request")
+}
+
+// bottomUp releases the head-of-line transaction once its bottom-unit response
+// has arrived, forwarding a response to the original requester.
+func (m *middleware) bottomUp() bool {
+	state := &m.comp.State
+	if len(state.Transactions) == 0 {
+		return false
 	}
-	m.comp.Ports.Bottom.RetrieveIncoming()
-	trans.HasRsp = true
+
+	head := state.Transactions[0]
+	if !head.HasRsp {
+		return false
+	}
+
+	// The head transaction has its response and may now retire. The interval
+	// since its bottom response arrived is the time it spent blocked behind
+	// older, not-yet-retired transactions (in-order commit). Emitted before the
+	// CanSend retry and the response-sent milestone so this more meaningful
+	// reason wins a same-tick tie; the (Kind, What) dedup keeps the first
+	// emission across retries and a zero-length head-of-line wait collapses.
 	m.comp.TaskTracker().AddMilestone(tasks.Milestone{
-		TaskID: trans.RecvTaskID, Kind: kind, What: m.comp.Ports.Bottom.Name(),
+		TaskID: head.RecvTaskID,
+		Kind:   tasks.MilestoneKindDependency,
+		What:   m.comp.Name() + ".reorder",
 	})
-	m.comp.TaskTracker().EndReqOut(trans.SendTaskID)
+
+	rsp := m.buildTopRsp(head, m.comp.Ports.Top.AsRemote())
+
+	if !m.comp.Ports.Top.CanSend() {
+		return false
+	}
+
+	m.comp.Ports.Top.Send(rsp)
+
+	state.Transactions = state.Transactions[1:]
+
+	// The response is on its way to the requester: the wait to send on the Top
+	// port is over.
+	m.comp.TaskTracker().AddMilestone(tasks.Milestone{
+		TaskID: head.RecvTaskID,
+		Kind:   tasks.MilestoneKindNetworkBusy,
+		What:   m.comp.Ports.Top.Name(),
+	})
+
+	m.comp.TaskTracker().EndReqIn(head.RecvTaskID)
+
 	return true
 }
 
-// retire returns one ordinary reply or the complete, ready head group. Width
-// is measured in entries, even when several replies travel in one port slot.
-func (m *middleware) retire(budget int) int {
-	c := m.comp
-	tx := c.State.Transactions
-	if len(tx) == 0 {
-		return 0
-	}
-	n := max(1, tx[0].BatchSize)
-	if n > budget {
-		return 0
-	}
-	for _, t := range tx[:n] {
-		if !t.HasRsp {
-			return 0
-		}
-	}
-
-	for _, t := range tx[:n] {
-		c.TaskTracker().AddMilestone(tasks.Milestone{
-			TaskID: t.RecvTaskID, Kind: tasks.MilestoneKindDependency, What: c.Name() + ".reorder",
-		})
-	}
-	if !c.Ports.Top.CanSend() {
-		return 0
-	}
-	src := c.Ports.Top.AsRemote()
-	if tx[0].BatchSize > 0 {
-		replies := make([]messaging.Msg, n)
-		for i := range replies {
-			replies[i] = m.buildTopRsp(tx[i], src)
-		}
-		if tx[0].IsRead {
-			c.Ports.Top.Send(batchmemprotocol.NewDataReadyRsp(c.NewID(), tx[0].BatchID, replies))
-		} else {
-			c.Ports.Top.Send(batchmemprotocol.NewWriteDoneRsp(c.NewID(), tx[0].BatchID, replies))
-		}
-	} else {
-		c.Ports.Top.Send(m.buildTopRsp(tx[0], src))
-	}
-	for _, t := range tx[:n] {
-		c.TaskTracker().AddMilestone(tasks.Milestone{
-			TaskID: t.RecvTaskID, Kind: tasks.MilestoneKindNetworkBusy, What: c.Ports.Top.Name(),
-		})
-		c.TaskTracker().EndReqIn(t.RecvTaskID)
-	}
-	clear(tx[:n])
-	c.State.Transactions = tx[n:]
-	return n
-}
-
 func (m *middleware) findTransactionByBottomID(id uint64) int {
-	issued := len(m.comp.State.Transactions) - len(m.comp.State.Pending)
-	for i := 0; i < issued; i++ {
+	for i := range m.comp.State.Transactions {
 		if m.comp.State.Transactions[i].ReqToBottomID == id {
 			return i
 		}
 	}
 	return -1
+}
+
+// buildShadowReq mirrors the incoming request as a fresh request the bottom
+// unit will see. The returned bool is true when the source request is a read.
+func (m *middleware) buildShadowReq(
+	req messaging.Msg, src, dst messaging.RemotePort,
+) (messaging.Msg, bool) {
+	switch content := req.Payload.(type) {
+	case memprotocol.ReadReq:
+		r := req
+
+		shadow := messaging.Msg{Payload: memprotocol.ReadReq{
+			Address:        content.Address,
+			AccessByteSize: content.AccessByteSize,
+			PID:            content.PID,
+		},
+			ID:           m.comp.NewID(),
+			Src:          src,
+			Dst:          dst,
+			TrafficBytes: r.TrafficBytes,
+		}
+
+		return shadow, true
+	case memprotocol.WriteReq:
+		r := req
+
+		shadow := messaging.Msg{Payload: memprotocol.WriteReq{
+			Address:   content.Address,
+			Data:      content.Data,
+			DirtyMask: content.DirtyMask,
+			PID:       content.PID,
+		},
+			ID:           m.comp.NewID(),
+			Src:          src,
+			Dst:          dst,
+			TrafficBytes: r.TrafficBytes,
+		}
+
+		return shadow, false
+	default:
+		panic("rob: unsupported request type")
+	}
 }
 
 func (m *middleware) buildTopRsp(
@@ -430,10 +441,7 @@ func (m *middleware) handleReset(req messaging.Msg) bool {
 
 	state := &m.comp.State
 	m.endInflightTasks()
-	clear(state.Transactions)
 	state.Transactions = state.Transactions[:0]
-	clear(state.Pending)
-	state.Pending = state.Pending[:0]
 	state.AdmissionMsgID = 0
 	state.WaitingForBottom = false
 	state.CurrentCmdID = 0
@@ -490,14 +498,16 @@ func drainIncoming(p messaging.Port) {
 	}
 }
 
-// Reset ends each admitted member's req_in and any shadow req_out it issued.
-// A pending shadow has no req_out yet. Already completed tasks may be ended again.
+// endInflightTasks completes the top-side req_in tracing task and finalizes the
+// shadow req_out task for each in-flight transaction, so a control path that
+// drops the transaction table leaves no started-never-ended task. topDown opens both tasks together when it admits a
+// request, so both are open until the transaction retires; the end is
+// idempotent if the shadow's response already finalized its req_out. Mirrors
+// bottomUp (req_in) and parseBottom (req_out) completion.
 func (m *middleware) endInflightTasks() {
 	for _, trans := range m.comp.State.Transactions {
 		m.comp.TaskTracker().EndReqIn(trans.RecvTaskID)
-		if trans.SendTaskID != 0 {
-			m.comp.TaskTracker().EndReqOut(trans.SendTaskID)
-		}
+		m.comp.TaskTracker().EndReqOut(trans.SendTaskID)
 	}
 }
 

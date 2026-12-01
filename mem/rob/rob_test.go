@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/sarchlab/akita/v5/internal/testsim"
+	"github.com/sarchlab/akita/v5/mem/batchmemprotocol"
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/hooking"
@@ -122,6 +123,15 @@ func TestReorderBuffer(t *testing.T) {
 	}
 
 	t.Run("top-down", func(t *testing.T) {
+		t.Run("rejects a batch on the scalar Top", func(t *testing.T) {
+			setup1(t)
+			req := batchmemprotocol.NewReadReq(sim.NewID(), []messaging.Msg{makeRead(0)})
+			topPort.Deliver(req)
+			require.Panics(t, func() { modelingtest.Tick(rob) })
+			require.Empty(t, rob.State.Transactions)
+			require.Zero(t, bottomPort.OutgoingBuf().Size())
+		})
+
 		t.Run("forwards a read to the bottom and records the transaction", func(t *testing.T) {
 			setup1(t)
 

@@ -9,37 +9,30 @@ tracks the resulting transactions in FIFO order, and releases responses to the
 
 ## How It Works
 
-The ROB services control first, retires ready head entries, records incoming
-downstream replies, and then admits and issues requests. Each data stage has
-a budget of `NumReqPerCycle` entries per tick. Newly admitted requests may
-issue that tick. A reply recorded this tick can retire on the next tick.
+A single `middleware` advances the buffer each tick, running three stages up to
+`NumReqPerCycle` times. The control port is serviced first so a flush can
+quiesce the pipeline before any new traffic moves.
 
-Both `NumReqPerCycle` and `BufferSize` must be positive.
-The top port accepts ordinary reads and writes, homogeneous read batches built
-with `batchmemprotocol.NewReadReq`, and homogeneous write batches built with
-`batchmemprotocol.NewWriteReq`. One envelope occupies one port slot. Admission reserves
-one ROB entry per member and requires room and admission budget for the
-entire batch. With width four, two pairs can enter in one tick; a pair
-followed by a triple leaves the triple queued for the next tick. An empty
-batch or one larger than the configured width or buffer capacity is an error.
-Ordinary requests retain their existing backpressure behavior and wait on the
-top port until they can also issue.
+```
+Top ──► topDown ──► Bottom ──► (bottom unit) ──► Bottom ──► parseBottom
+                                                                │
+                          FIFO transaction list ◄──────────────┘
+                                  │
+                              bottomUp ──► Top   (released in arrival order)
+```
 
-All downstream requests are individual reads or writes with fresh IDs. The ROB
-issues in order, including when a batch needs several ticks to leave. A drain
-continues issuing already admitted requests. The ROB matches incoming data
-and write acknowledgments by shadow request ID and retains them until the
-head can retire.
-
-By default, each head entry returns an individual reply. Set
-`spec.BatchResponses = true` to receive a single reply envelope per original
-batch. The ROB waits until the whole head group is ready, the retirement
-budget fits it, and the top port has one free outgoing slot. The envelope's
-`RspTo` identifies the original batch; each member's `RspTo` identifies its
-original request. Read batches receive `BatchDataReadyRsp`; write batches
-receive `BatchWriteDoneRsp`. The ROB rejects a downstream acknowledgment of
-the wrong kind before completing that entry. A batch of one receives a batch of one. An ordinary request
-always receives an ordinary reply.
+1. **topDown** — Peeks a `memprotocol.ReadReq` or `memprotocol.WriteReq` payload from
+   `Top`, builds a fresh *shadow* request with a new ID, rewrites its `Dst` to
+   the configured `Bottom`, sends it on `Bottom`, and appends a transaction
+   to the FIFO list. Stalls when the list reaches `BufferSize`.
+2. **parseBottom** — Matches each `memprotocol.DataReadyRsp`/`memprotocol.WriteDoneRsp` from
+   `Bottom` to its transaction by `RspTo`, records the payload, and sets the
+   transaction's `HasRsp` flag. Unmatched responses (e.g. left over after a
+   flush) are dropped.
+3. **bottomUp** — If the head-of-line transaction has its response, forwards a
+   matching response to the original requester (`RspTo` set to the original
+   request ID) and pops it. A completed transaction behind an incomplete head
+   waits, which is what enforces in-order delivery.
 
 ## Key Types
 
@@ -47,11 +40,12 @@ always receives an ordinary reply.
 type Comp = ticking.Component[Spec, state, modeling.None, Ports, middlewares]
 ```
 
-- **Spec** configures `Freq`, `BufferSize` (maximum in-flight entries),
-  `NumReqPerCycle`, `BatchResponses`, and the `Bottom` remote port.
-- **State** stores ordered entries, pending shadows, response data, group
-  boundaries and control progress. Checkpoints preserve partial issue and
-  partially completed groups.
+- **Spec** — immutable config: `Freq`, `BufferSize` (max in-flight
+  transactions), `NumReqPerCycle`, and the `Bottom` remote port every shadow
+  request targets.
+- **State** — mutable runtime: the FIFO `Transactions` list and an `IsFlushing`
+  flag. Each `transactionState` remembers the original request's ID and source,
+  the shadow request's ID, whether it is a read, and the buffered response data.
 
 The reorder buffer references no shared resources, so its Resources type is
 `modeling.None` and the system builder does not call `WithResources`.
@@ -101,8 +95,8 @@ topPort := reorderBuffer.Ports.Top
 
 - **Top** — accepts `memprotocol.ReadReq` and `memprotocol.WriteReq`, returns
   `memprotocol.DataReadyRsp` and `memprotocol.WriteDoneRsp` in arrival order.
-  The [batch memory protocol](../batchmemprotocol/README.md) allows scalar
-  replies or homogeneous response batches on this port.
 - **Bottom** — sends shadow `memprotocol.ReadReq`/`memprotocol.WriteReq` to the `Bottom` and
   receives `memprotocol.DataReadyRsp`/`memprotocol.WriteDoneRsp`.
-- **Control** — accepts `memcontrolprotocol.Req` for pause, drain, enable and reset, returns `memcontrolprotocol.Rsp`.
+- **Control** — accepts `memcontrolprotocol.Req` (`CmdFlush` drops in-flight
+  transactions and quiesces the pipeline; `CmdEnable` drains stale port traffic
+  and resumes), returns `memcontrolprotocol.Rsp`.

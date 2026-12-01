@@ -1,4 +1,4 @@
-package rob
+package batchrob
 
 import (
 	"path/filepath"
@@ -6,10 +6,12 @@ import (
 
 	"github.com/sarchlab/akita/v5/internal/tracingtest"
 	"github.com/sarchlab/akita/v5/mem/batchmemprotocol"
+	"github.com/sarchlab/akita/v5/mem/internal/memcontroltest"
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/messaging/direct"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/akita/v5/sim/modeling"
 	"github.com/sarchlab/akita/v5/sim/modeling/modelingtest"
@@ -17,14 +19,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func batchROB(t *testing.T, capacity, bottomWidth int, groupedReplies bool) (*sim.Simulation, *Comp) {
+func batchROB(t *testing.T, capacity, bottomWidth int) (*sim.Simulation, *Comp) {
 	t.Helper()
 	s := sim.MakeBuilder().WithTaskTracking().Build()
 	t.Cleanup(func() { require.NoError(t, s.Terminate()) })
 	spec := DefaultSpec()
 	spec.BufferSize = capacity
 	spec.Bottom = "Memory"
-	spec.BatchResponses = groupedReplies
 	c := modeling.MakeBuilder[*Comp](spec).WithSimulation(s).Build("ROB")
 	for _, name := range []string{"Top", "Bottom", "Control"} {
 		out := 8
@@ -34,7 +35,7 @@ func batchROB(t *testing.T, capacity, bottomWidth int, groupedReplies bool) (*si
 		p := twowaybuffered.MakeBuilder().WithSimulation(s).
 			WithSpec(twowaybuffered.Spec{IncomingCapacity: 8, OutgoingCapacity: out}).Build()
 		c.BindPort(name, p)
-		(&noopConn{}).BindPort(p)
+		direct.NewConnection(name+"Link", s, spec.Freq).BindPort(p)
 	}
 	require.NoError(t, s.Initialize())
 	return s, c
@@ -67,7 +68,7 @@ func answer(c *Comp, lower messaging.Msg) {
 }
 
 func TestBatchAdmission(t *testing.T) {
-	_, c := batchROB(t, 6, 2, false)
+	_, c := batchROB(t, 6, 2)
 	first, second, third := batch(c, 1, 2), batch(c, 3, 4), batch(c, 5, 6, 7)
 	for _, msg := range []messaging.Msg{first, second, third} {
 		c.Ports.Top.Deliver(msg)
@@ -90,21 +91,24 @@ func TestBatchAdmission(t *testing.T) {
 	modelingtest.Tick(c) // release two and admit the group of three
 	require.Zero(t, c.Ports.Top.IncomingBuf().Size())
 	require.Len(t, c.State.Transactions, 5)
-	for _, member := range first.Payload.(batchmemprotocol.BatchReadReq).Members {
-		require.Equal(t, member.ID, take(t, c.Ports.Top).RspTo)
+	reply := take(t, c.Ports.Top)
+	require.Equal(t, first.ID, reply.RspTo)
+	replies := reply.Payload.(batchmemprotocol.BatchDataReadyRsp).Members
+	for i, member := range first.Payload.(batchmemprotocol.BatchReadReq).Members {
+		require.Equal(t, member.ID, replies[i].RspTo)
 	}
 }
 
 func TestBatchKeepsIssueAndAdmissionBudgetsSeparate(t *testing.T) {
-	_, c := batchROB(t, 12, 4, false)
+	_, c := batchROB(t, 12, 4)
 	c.Ports.Top.Deliver(batch(c, 1, 2))
 	c.Ports.Top.Deliver(batch(c, 3, 4, 5))
-	c.Ports.Top.Deliver(read(c, 6))
+	c.Ports.Top.Deliver(batch(c, 6))
 	modelingtest.Tick(c)
 	require.Len(t, c.State.Transactions, 2, "the following group of three exceeds this tick's two remaining slots")
 	require.Equal(t, 2, c.Ports.Top.IncomingBuf().Size())
 	modelingtest.Tick(c) // two outgoing slots left: issue two of the three shadow reads
-	require.Len(t, c.State.Transactions, 5)
+	require.Len(t, c.State.Transactions, 6)
 	for _, addr := range []uint64{1, 2, 3, 4} {
 		require.Equal(t, addr, take(t, c.Ports.Bottom).Payload.(memprotocol.ReadReq).Address)
 	}
@@ -116,7 +120,7 @@ func TestBatchKeepsIssueAndAdmissionBudgetsSeparate(t *testing.T) {
 
 func TestPermanentlyOversizedBatchFailsBeforeAdmission(t *testing.T) {
 	for _, capacity := range []int{2, 8} {
-		_, c := batchROB(t, capacity, 4, false)
+		_, c := batchROB(t, capacity, 4)
 		addresses := []uint64{1, 2, 3}
 		if capacity == 8 {
 			addresses = append(addresses, 4, 5)
@@ -129,9 +133,9 @@ func TestPermanentlyOversizedBatchFailsBeforeAdmission(t *testing.T) {
 }
 
 func TestGroupedRetirementAfterCheckpoint(t *testing.T) {
-	s, c := batchROB(t, 8, 2, true)
-	group, one, ordinary := batch(c, 1, 2, 3), batch(c, 4), read(c, 5)
-	for _, req := range []messaging.Msg{group, one, ordinary} {
+	s, c := batchROB(t, 8, 2)
+	group, one, last := batch(c, 1, 2, 3), batch(c, 4), batch(c, 5)
+	for _, req := range []messaging.Msg{group, one, last} {
 		c.Ports.Top.Deliver(req)
 	}
 	modelingtest.Tick(c)
@@ -141,15 +145,15 @@ func TestGroupedRetirementAfterCheckpoint(t *testing.T) {
 	c.Ports.Bottom.Send(messaging.Msg{ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: c.Spec.Bottom})
 	modelingtest.Tick(c)
 	require.True(t, c.State.Transactions[1].HasRsp)
-	require.Len(t, c.State.Pending, 1)
+	require.Len(t, c.State.Pending, 2)
 	checkpoint := filepath.Join(t.TempDir(), "partial.tar.gz")
 	require.NoError(t, s.SaveCheckpoint(checkpoint))
-	restored, c := batchROB(t, 8, 2, true)
+	restored, c := batchROB(t, 8, 2)
 	require.NoError(t, restored.LoadCheckpoint(checkpoint))
 	take(t, c.Ports.Bottom) // filler
 	answer(c, take(t, c.Ports.Bottom))
 	modelingtest.Tick(c)
-	// The singleton and ordinary request complete before the head.
+	// Both singleton batches complete before the head.
 	answer(c, take(t, c.Ports.Bottom))
 	answer(c, take(t, c.Ports.Bottom))
 	modelingtest.Tick(c)
@@ -182,22 +186,22 @@ func TestGroupedRetirementAfterCheckpoint(t *testing.T) {
 	require.Zero(t, c.Ports.Top.OutgoingBuf().Size(), "retirement budget spent on 3 + 1 entries")
 	modelingtest.Tick(c)
 	got := take(t, c.Ports.Top)
-	require.Equal(t, ordinary.ID, got.RspTo)
-	require.IsType(t, memprotocol.DataReadyRsp{}, got.Payload)
+	require.Equal(t, last.ID, got.RspTo)
+	require.Len(t, got.Payload.(batchmemprotocol.BatchDataReadyRsp).Members, 1)
 	require.Empty(t, c.State.Transactions)
 	modelingtest.Tick(c)
 	require.Zero(t, c.Ports.Top.OutgoingBuf().Size())
 }
 
 func TestDrainFinishesIssuingAdmittedBatch(t *testing.T) {
-	_, c := batchROB(t, 4, 1, false)
+	_, c := batchROB(t, 4, 1)
 	first := batch(c, 1, 2)
 	c.Ports.Top.Deliver(first)
 	modelingtest.Tick(c)
 	drain := messaging.Msg{ID: c.NewID(), Src: "CP", Dst: c.Ports.Control.AsRemote(),
 		Payload: memcontrolprotocol.Req{Command: memcontrolprotocol.CmdDrain}}
 	c.Ports.Control.Deliver(drain)
-	c.Ports.Top.Deliver(read(c, 3))
+	c.Ports.Top.Deliver(batch(c, 3))
 	for _, req := range first.Payload.(batchmemprotocol.BatchReadReq).Members {
 		msg := take(t, c.Ports.Bottom)
 		require.Equal(t, req.Payload, msg.Payload)
@@ -212,25 +216,12 @@ func TestDrainFinishesIssuingAdmittedBatch(t *testing.T) {
 	require.Zero(t, c.Ports.Bottom.OutgoingBuf().Size())
 }
 
-func TestDefaultRetiresReadyBatchPrefix(t *testing.T) {
-	_, c := batchROB(t, 2, 2, false)
-	first := read(c, 1)
-	second := read(c, 2)
-	require.False(t, c.Spec.BatchResponses)
-	c.Ports.Top.Deliver(batchmemprotocol.NewReadReq(c.NewID(), []messaging.Msg{first, second}))
-	modelingtest.Tick(c)
-	answer(c, take(t, c.Ports.Bottom))
-	shadow := take(t, c.Ports.Bottom)
-	modelingtest.Tick(c)
-	modelingtest.Tick(c)
-	require.Equal(t, first.ID, take(t, c.Ports.Top).RspTo)
-	require.Len(t, c.State.Transactions, 1)
-	answer(c, shadow)
-	modelingtest.Tick(c)
-	modelingtest.Tick(c)
-	got := take(t, c.Ports.Top)
-	require.Equal(t, second.ID, got.RspTo)
-	require.IsType(t, memprotocol.DataReadyRsp{}, got.Payload)
+func TestBatchTopRejectsScalarBeforeAdmission(t *testing.T) {
+	_, c := batchROB(t, 4, 4)
+	c.Ports.Top.Deliver(read(c, 1))
+	require.Panics(t, func() { modelingtest.Tick(c) })
+	require.Empty(t, c.State.Transactions)
+	require.Zero(t, c.Ports.Bottom.OutgoingBuf().Size())
 }
 
 type batchSender struct{}
@@ -238,7 +229,7 @@ type batchSender struct{}
 func (batchSender) Name() string { return "CU" }
 
 func TestResetDropsUnissuedBatchMembers(t *testing.T) {
-	_, c := batchROB(t, 4, 1, true)
+	_, c := batchROB(t, 4, 1)
 	tracker := c.TaskTracker()
 	rec := &tracingtest.LeakRecorder{}
 	tracker.Subscribe(rec, c)
@@ -292,48 +283,38 @@ func TestRejectInvalidROBCapacityOrWidth(t *testing.T) {
 }
 
 func TestWriteBatchRetirement(t *testing.T) {
-	for _, grouped := range []bool{false, true} {
-		_, c := batchROB(t, 4, 2, grouped)
-		writes := []messaging.Msg{read(c, 1), read(c, 2)}
-		for i := range writes {
-			writes[i].Payload = memprotocol.WriteReq{PID: 3, Address: uint64(i * 4),
-				Data: []byte{byte(i), 7}, DirtyMask: []bool{false, true}}
-		}
-		req := batchmemprotocol.NewWriteReq(c.NewID(), writes)
-		c.Ports.Top.Deliver(req)
-		modelingtest.Tick(c)
-		shadows := []messaging.Msg{take(t, c.Ports.Bottom), take(t, c.Ports.Bottom)}
-		for i := len(shadows) - 1; i >= 0; i-- {
-			require.Equal(t, writes[i].Payload, shadows[i].Payload)
-			c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), Src: c.Spec.Bottom, Dst: c.Ports.Bottom.AsRemote(),
-				RspTo: shadows[i].ID, Payload: memprotocol.WriteDoneRsp{}})
-			modelingtest.Tick(c)
-			require.Zero(t, c.Ports.Top.OutgoingBuf().Size())
-		}
-		modelingtest.Tick(c)
-		if grouped {
-			rsp := take(t, c.Ports.Top)
-			require.Equal(t, req.ID, rsp.RspTo)
-			acks := rsp.Payload.(batchmemprotocol.BatchWriteDoneRsp).Members
-			require.Len(t, acks, len(writes))
-			for i, ack := range acks {
-				require.Equal(t, writes[i].ID, ack.RspTo)
-				require.IsType(t, memprotocol.WriteDoneRsp{}, ack.Payload)
-			}
-		} else {
-			for _, w := range writes {
-				rsp := take(t, c.Ports.Top)
-				require.Equal(t, w.ID, rsp.RspTo)
-				require.IsType(t, memprotocol.WriteDoneRsp{}, rsp.Payload)
-			}
-		}
-		require.Empty(t, c.State.Transactions)
+	_, c := batchROB(t, 4, 2)
+	writes := []messaging.Msg{read(c, 1), read(c, 2)}
+	for i := range writes {
+		writes[i].Payload = memprotocol.WriteReq{PID: 3, Address: uint64(i * 4),
+			Data: []byte{byte(i), 7}, DirtyMask: []bool{false, true}}
 	}
+	req := batchmemprotocol.NewWriteReq(c.NewID(), writes)
+	c.Ports.Top.Deliver(req)
+	modelingtest.Tick(c)
+	shadows := []messaging.Msg{take(t, c.Ports.Bottom), take(t, c.Ports.Bottom)}
+	for i := len(shadows) - 1; i >= 0; i-- {
+		require.Equal(t, writes[i].Payload, shadows[i].Payload)
+		c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), Src: c.Spec.Bottom, Dst: c.Ports.Bottom.AsRemote(),
+			RspTo: shadows[i].ID, Payload: memprotocol.WriteDoneRsp{}})
+		modelingtest.Tick(c)
+		require.Zero(t, c.Ports.Top.OutgoingBuf().Size())
+	}
+	modelingtest.Tick(c)
+	rsp := take(t, c.Ports.Top)
+	require.Equal(t, req.ID, rsp.RspTo)
+	acks := rsp.Payload.(batchmemprotocol.BatchWriteDoneRsp).Members
+	require.Len(t, acks, len(writes))
+	for i, ack := range acks {
+		require.Equal(t, writes[i].ID, ack.RspTo)
+		require.IsType(t, memprotocol.WriteDoneRsp{}, ack.Payload)
+	}
+	require.Empty(t, c.State.Transactions)
 }
 
 func TestMismatchedLowerReplyDoesNotCompleteRequest(t *testing.T) {
 	for _, reqPayload := range []any{memprotocol.ReadReq{}, memprotocol.WriteReq{}} {
-		_, c := batchROB(t, 4, 2, true)
+		_, c := batchROB(t, 4, 2)
 		req := read(c, 0)
 		req.Payload = reqPayload
 		rsp := messaging.Msg{ID: c.NewID(), Src: c.Spec.Bottom, Dst: c.Ports.Bottom.AsRemote()}
@@ -352,4 +333,15 @@ func TestMismatchedLowerReplyDoesNotCompleteRequest(t *testing.T) {
 		require.Empty(t, c.State.Transactions[0].RspData)
 		require.Zero(t, c.Ports.Top.OutgoingBuf().Size())
 	}
+}
+
+func TestControlContract(t *testing.T) {
+	build := func() *memcontroltest.Harness {
+		simulation, c := batchROB(t, 4, 4)
+		return &memcontroltest.Harness{
+			Comp: c, Sim: simulation, Ctrl: c.Ports.Control,
+			IsQuiescent: func() bool { return len(c.State.Transactions) == 0 },
+		}
+	}
+	memcontroltest.RunContract(t, "batchrob", build, memcontroltest.Universal())
 }

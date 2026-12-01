@@ -1,8 +1,7 @@
 # Batched memory requests and replies
 
-The requester sends `BatchReadReq` or `BatchWriteReq`. The responder can return
-ordinary `memprotocol.DataReadyRsp` and `memprotocol.WriteDoneRsp` messages or
-their grouped equivalents, `BatchDataReadyRsp` and `BatchWriteDoneRsp`.
+The requester sends `BatchReadReq` or `BatchWriteReq`. The responder returns
+`BatchDataReadyRsp` for a read batch and `BatchWriteDoneRsp` for a write batch.
 A group occupies one transport slot. All members share the envelope's route.
 Each retains its ID, byte count, response correlation, and concrete scalar
 payload. The envelope's traffic size is the sum of its members' sizes.
@@ -18,7 +17,7 @@ Use `NewWriteReq` for writes. Each constructor checks the kind of every member
 and requires a nonempty batch. Allocate a fresh ID for every member and envelope.
 Construct a grouped reply with `NewDataReadyRsp(s.NewID(), group.ID, replies)`
 or `NewWriteDoneRsp`. Set each scalar reply's `RspTo` to the corresponding
-request member's ID. An upstream requester can also accept individual replies.
+request member's ID. A singleton request also receives a grouped reply.
 
 Each of the four registered payloads has a `Members` slice of its own
 concrete scalar kind. Use `member.Message(group.Src, group.Dst)` to obtain an

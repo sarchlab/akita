@@ -14,7 +14,7 @@ var (
 	Protocol = messaging.DefineProtocol(
 		messaging.RoleDef{Name: "requester", Sends: []any{BatchReadReq{}, BatchWriteReq{}}},
 		messaging.RoleDef{Name: "responder", Sends: []any{
-			memprotocol.DataReadyRsp{}, memprotocol.WriteDoneRsp{}, BatchDataReadyRsp{}, BatchWriteDoneRsp{},
+			BatchDataReadyRsp{}, BatchWriteDoneRsp{},
 		}},
 	)
 	Requester = Protocol.Role("requester")

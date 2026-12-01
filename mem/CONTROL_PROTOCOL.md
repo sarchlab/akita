@@ -199,6 +199,7 @@ See the per-component notes for what each one does.
 | `vm/gmmu`                    | ✓     | ✓     | ✓      | ✓     | —          | —     | —    | —       |
 | `vm/addresstranslator`       | ✓     | ✓     | ✓      | ✓     | —          | —     | ✓    | ✓       |
 | `rob`                        | ✓     | ✓     | ✓      | ✓     | —          | —     | —    | —       |
+| `batchrob`                     | ✓     | ✓     | ✓      | ✓     | —          | —     | —    | —       |
 | `idealmemcontroller`         | ✓     | ✓     | ✓      | ✓     | —          | —     | —    | —       |
 | `dram`                       | ✓     | ✓     | ✓      | ✓     | —          | —     | —    | —       |
 | `simplebankedmemory`         | ✓     | ✓     | ✓      | ✓     | —          | —     | —    | —       |
@@ -424,6 +425,10 @@ pipeline.
 - Drain acks once `State.Transactions` is empty.
 - Reset discards all in-flight transactions (releasing their receiver
   task IDs for tracing) and drains the Top/Bottom ports.
+
+**`batchrob`** — `Universal`. Pause freezes admission, pending issue and retirement.
+Drain finishes issuing the admitted members and returns their complete groups before
+acknowledging. Reset discards both admitted and pending work and drains queued input.
 
 **`datamover`** — `Universal`; `State.ControlState`.
 - Drain acks once all accepted transfers finish (`State.Transactions` is empty).
