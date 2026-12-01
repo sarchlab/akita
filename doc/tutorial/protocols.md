@@ -129,6 +129,7 @@ declaration *is* the protocol. Akita's protocols:
 | Package | Protocol | Roles |
 | --- | --- | --- |
 | `mem/memprotocol` | memory access | requester / responder |
+| `mem/batchmemprotocol` | homogeneous memory request and response batches | requester / responder |
 | `mem/memcontrolprotocol` | memory-agent control | requester / responder |
 | `mem/vm/addrtransprotocol` | address translation | requester / responder |
 | `mem/datamoverprotocol` | data move | requester / responder |

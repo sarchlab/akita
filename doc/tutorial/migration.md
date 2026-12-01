@@ -1482,3 +1482,13 @@ access must wait for migration or a usable mapping, reply `Blocked`,
 coordinate Hold and the required updates, then Release the access to
 translate again. See the
 [configuration example and protocol contracts](../../mem/vm/pagetablemmu/README.md).
+
+## Optional batch reorder buffer
+
+Keep `rob.Comp` on instruction and scalar paths that exchange ordinary memory
+requests and replies. For a path that sends groups, instantiate `batchrob.Comp`
+and send `batchmemprotocol.NewReadReq(s.NewID(), reads)` or `NewWriteReq` to
+its Top port. Set `NumReqPerCycle` and `BufferSize` to fit the largest group.
+The Top port returns each original group together, including singletons.
+The downstream memory or address translator receives ordinary requests.
+See [batch ROB configuration and timing](https://github.com/sarchlab/akita/blob/main/mem/batchrob/README.md).

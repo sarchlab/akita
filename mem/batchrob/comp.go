@@ -1,0 +1,92 @@
+package batchrob
+
+import (
+	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/modeling"
+	"github.com/sarchlab/akita/v5/sim/modeling/ticking"
+	"github.com/sarchlab/akita/v5/sim/timing"
+)
+
+// Spec contains immutable configuration for a reorder buffer.
+type Spec struct {
+	Freq           timing.Freq `json:"freq"`
+	BufferSize     int         `json:"buffer_size"`
+	NumReqPerCycle int         `json:"num_req_per_cycle"`
+
+	// Bottom is the remote port of the unit that the reorder buffer
+	// forwards requests to. The reorder buffer rewrites the Dst of every
+	// shadow request to this value.
+	Bottom messaging.RemotePort `json:"bottom"`
+}
+
+// transactionState captures everything the reorder buffer needs to remember
+// between forwarding a request to the bottom unit and releasing the matching
+// response back to the top.
+type transactionState struct {
+	RecvTaskID uint64 `json:"recv_task_id"`
+	SendTaskID uint64 `json:"send_task_id"`
+
+	// ReqFromTopID is the ID of a member in the incoming Top batch.
+	// The corresponding response member sets RspTo to this ID.
+	ReqFromTopID uint64 `json:"req_from_top_id"`
+
+	// ReqFromTopSrc is the source port shared by the incoming members.
+	ReqFromTopSrc messaging.RemotePort `json:"req_from_top_src"`
+
+	// ReqToBottomID is the ID of the shadow request the reorder buffer sent to
+	// the bottom unit. The response from the bottom unit references it as
+	// RspTo, which lets the reorder buffer locate the transaction.
+	ReqToBottomID uint64 `json:"req_to_bottom_id"`
+
+	// On the first entry of a group, keep its original
+	// envelope ID and member count. The remaining entries carry neither.
+	BatchID   uint64 `json:"batch_id,omitempty"`
+	BatchSize int    `json:"batch_size,omitempty"`
+
+	// IsRead distinguishes read transactions (which return data) from write
+	// transactions (which return only an acknowledgment).
+	IsRead bool `json:"is_read"`
+
+	// HasRsp is true once the bottom unit's response has been recorded. The
+	// reorder buffer releases the head-of-line transaction only after this
+	// flag flips.
+	HasRsp bool `json:"has_rsp"`
+
+	// RspData carries the payload of a read response from the bottom unit
+	// through to the response forwarded to the top.
+	RspData []byte `json:"rsp_data,omitempty"`
+}
+
+// state contains mutable runtime data for a reorder buffer.
+type state struct {
+	// Pending holds the unsent shadows for the suffix of Transactions.
+	Pending []messaging.Msg `json:"pending,omitempty"`
+
+	Transactions  []transactionState   `json:"transactions"`
+	ControlState  controlState         `json:"control_state"`
+	CurrentCmdID  uint64               `json:"current_cmd_id"`
+	CurrentCmdSrc messaging.RemotePort `json:"current_cmd_src"`
+}
+
+// Ports holds the reorder buffer's ports.
+type Ports struct {
+	// Top receives homogeneous request batches and returns one response batch for each.
+	Top messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/batchmemprotocol.responder"`
+
+	// Bottom forwards the requests to the bottom unit and receives its
+	// responses in any order.
+	Bottom messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+
+	// Control receives enable, pause, drain, and reset commands.
+	Control messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.responder"`
+}
+
+// middlewares holds the reorder buffer's behavior.
+type middlewares struct {
+	// Pipeline handles control commands, forwards requests, and releases
+	// responses in order.
+	Pipeline *middleware
+}
+
+// Comp is a reorder buffer component.
+type Comp = ticking.Component[Spec, state, modeling.None, Ports, middlewares]

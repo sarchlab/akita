@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	_ "github.com/sarchlab/akita/v5/internal/nocacceptance"
+	_ "github.com/sarchlab/akita/v5/mem/batchmemprotocol"
 	_ "github.com/sarchlab/akita/v5/mem/datamoverprotocol"
 	_ "github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	_ "github.com/sarchlab/akita/v5/mem/memprotocol"

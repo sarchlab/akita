@@ -25,6 +25,13 @@ All protocol payloads travel inside `messaging.Msg`, whose routing fields are
 Consumers switch on concrete `ReadReq` and `WriteReq` payloads and read their
 `Address` and `PID` fields. There is no shared request or response interface.
 
+### Reorder buffers
+
+Use the [scalar ROB](rob/README.md) for an issuer that sends ordinary reads
+and writes. Use the [batch ROB](batchrob/README.md) for an issuer that exchanges
+homogeneous request and reply groups through the [batch memory protocol](batchmemprotocol/README.md).
+Both reorder buffers issue ordinary requests toward downstream memory.
+
 ### Control Messages
 
 `memcontrolprotocol.Req` and `memcontrolprotocol.Rsp` (package `mem/memcontrolprotocol`) carry the uniform
