@@ -455,6 +455,13 @@ best effort: if it decodes, it is used; otherwise loading reports an error.
 - Loading a checkpoint saved by an earlier release is best effort, like any
   checkpoint from a different executable.
 
+## Cache directory set indexing
+
+Set `Spec.SetIndexing.InterleavedSlices` on write-back and write-through caches
+to use slice-local modulo indexing behind a line-interleaved router. Existing
+configurations keep the default address hash. See
+[directory set indexing](../mem/cache/README.md#directory-set-indexing).
+
 ## Cache directory and bank arbitration (#635, #636)
 
 The write-through cache (all three write policies) and the write-back cache
@@ -462,7 +469,6 @@ gain the same optional settings. Every zero value keeps the previous timing, and
 `DefaultSpec()` is unchanged, so existing configurations respond in the same
 cycles.
 
-- Set `Spec.SetIndexing.InterleavedSlices` on write-back and write-through caches to use slice-local modulo indexing behind a line-interleaved router. Existing configurations keep the default address hash. See [directory set indexing](../mem/cache/README.md#directory-set-indexing).
 - `TagBanks` models tag lookup ports. A lookup needs a port of the tag bank
   that holds its line, and each bank starts `PortsPerBank` lookups per cycle.
   Reads and writes both take a port. The bank is a function of the cache-line

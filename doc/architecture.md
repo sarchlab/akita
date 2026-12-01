@@ -106,7 +106,9 @@ queue-capacity, and pipeline-stall settings, and the zero value of each keeps
 the previous behavior and timing: FIFO order at the queues, except that the
 write-back bank output keeps scanning its whole queue, and pipelines whose
 lanes drain independently.
-Both cache Specs select the directory set mapping independently of routing and tag-bank arbitration. With line-interleaved slices, the directory can index by the slice-local line number.
+Both cache Specs select the directory set mapping independently of routing and
+tag-bank arbitration. With line-interleaved slices, the directory can index by
+the slice-local line number.
 Internal equations, derived lookup tables, and observations such as capacity
 from geometry remain allowed;
 DRAM timing equations and concrete Spec presets retain their existing meaning.

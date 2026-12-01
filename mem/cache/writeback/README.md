@@ -71,6 +71,7 @@ type Spec struct {
     Bottom mem.AddressMapper // destinations, interleaving, optional range/fallback
 
     // Optional arbitration settings; zero values keep the previous timing.
+    SetIndexing cache.SetIndexing // directory set mapping
     TagBanks cache.TagBanks // tag lookup ports per bank
     DirAdmitWindow, DirIssueWindow   int
     BankAdmitWindow, BankIssueWindow int
@@ -207,6 +208,8 @@ ports) and let a stage serve the oldest entry that can proceed among the first
 entries of a queue. Every zero value keeps the default behavior and timing.
 
 ### Tag banks
+
+For set placement, see [directory set indexing](../README.md#directory-set-indexing).
 
 `TagBanks` models the lookup ports of the tag array. A directory lookup needs
 a port of the tag bank that holds its line's tag, and each bank starts

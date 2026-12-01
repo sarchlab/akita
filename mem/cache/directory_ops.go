@@ -5,7 +5,9 @@ import "github.com/sarchlab/akita/v5/mem/vm"
 // SetIndexing selects how a cache directory maps physical addresses to sets.
 type SetIndexing struct {
 	// InterleavedSlices is the number of slices selected round-robin by cache
-	// line. Zero uses the default hash. One uses ordinary modulo indexing.
+	// line. Match this count to one-line round-robin routing; a mismatch can
+	// leave sets unreachable. Zero uses the default hash. One uses ordinary
+	// modulo indexing.
 	InterleavedSlices uint64 `json:"interleaved_slices"`
 }
 

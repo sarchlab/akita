@@ -33,7 +33,9 @@ directory selects `(line / 16) % NumSets`. Each slice thus uses consecutive
 sets for consecutive lines routed to it. A value of one selects ordinary
 modulo indexing on a single slice. The option applies to lookup, allocation,
 hazard detection and targeted maintenance. Configure the upstream routing and
-tag-bank arbitration separately. Legacy directory helper functions retain hash
+tag-bank arbitration separately. The count must match a router that stripes one
+line at a time. A different count or stripe size can leave sets unreachable.
+Use the default hash when the routing is unknown. The free directory helpers retain hash
 indexing; custom cache components can call the methods on `cache.SetIndexing`
 to use the policy in their own Spec.
 
@@ -88,6 +90,7 @@ type MSHRState struct {
 | Function | Purpose |
 |---|---|
 | `DirectoryReset(ds, numSets, numWays, blockSize)` | Initialize an empty directory with default LRU ordering. |
+| `SetIndexing.SetID`, `Lookup`, `FindVictim`, `LineHazard` | Use the configured set mapping for directory operations. |
 | `DirectoryLookup(ds, numSets, blockSize, pid, addr)` | Find the `(setID, wayID, found)` for a cache-line-aligned `pid+addr`. |
 | `DirectoryFindVictim(ds, numSets, blockSize, addr)` | Pick an eviction victim in LRU order, skipping locked ways and ways with `ReadCount > 0`. |
 | `DirectoryVisit(ds, setID, wayID)` | Move a way to the MRU position. |

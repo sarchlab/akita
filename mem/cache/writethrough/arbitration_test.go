@@ -534,6 +534,8 @@ func TestInvalidArbitrationSettings(t *testing.T) {
 func TestSliceLocalFillAndInvalidate(t *testing.T) {
 	spec := arbSpec(arbPolicies[0])
 	spec.SetIndexing.InterleavedSlices = 4
+	require.NotEqual(t, cache.DirectorySetID(lineB, arbLine, spec.NumSets),
+		spec.SetIndexing.SetID(lineB, arbLine, spec.NumSets))
 	r := newArbRig(t, spec)
 	r.prime(lineA, lineB)
 	r.invalidate(100, lineB)
@@ -546,8 +548,57 @@ func TestSliceLocalFillAndInvalidate(t *testing.T) {
 		addr     uint64
 		resident bool
 	}{{lineA, true}, {lineB, false}} {
-		set, _, found := spec.SetIndexing.Lookup(ds, spec.NumSets, arbLine, 0, tc.addr)
-		require.Equal(t, int(tc.addr/arbLine/4)%spec.NumSets, set)
+		_, _, found := spec.SetIndexing.Lookup(ds, spec.NumSets, arbLine, 0, tc.addr)
 		require.Equal(t, tc.resident, found)
+	}
+}
+
+func TestSliceLocalWriteHitAndMiss(t *testing.T) {
+	for _, policy := range arbPolicies {
+		t.Run(string(policy), func(t *testing.T) {
+			spec := arbSpec(policy)
+			const hit, full, partial uint64 = lineA, lineA + 4*arbLine, lineA + 8*arbLine
+			spec.SetIndexing.InterleavedSlices = 4
+			for _, addr := range []uint64{hit, full, partial} {
+				require.NotEqual(t, cache.DirectorySetID(addr, arbLine, spec.NumSets),
+					spec.SetIndexing.SetID(addr, arbLine, spec.NumSets))
+			}
+			r := newArbRig(t, spec)
+			r.prime(hit)
+			r.serveLower(100, 500, 5)
+			r.put(100, "write hit", hit, 0x11)
+			r.put(130, "full miss", full, 0x22)
+			r.putBytes(160, "partial miss", partial, 0x33, 1)
+			// Check the directory before the verification reads can allocate anything.
+			r.at(270, func() {
+				for _, addr := range []uint64{hit, full, partial} {
+					copies := 0
+					for setID, set := range r.comp.State.DirectoryState.Sets {
+						for _, b := range set.Blocks {
+							if b.IsValid && b.Tag == addr {
+								require.Equal(t, int(addr/arbLine/4)%spec.NumSets, setID)
+								copies++
+							}
+						}
+					}
+					if policy == WritePolicyWriteThrough || (policy == WritePolicyWriteAround && addr == hit) {
+						require.Equal(t, 1, copies)
+					} else {
+						require.Zero(t, copies)
+					}
+				}
+			})
+			r.get(300, "hit", hit)
+			r.get(330, "full", full)
+			r.get(360, "partial", partial)
+			r.run()
+			results := r.results()
+			requireFilled(t, results["hit"].data, 0x11)
+			requireFilled(t, results["full"].data, 0x22)
+			data := results["partial"].data
+			require.Len(t, data, arbLine)
+			require.Equal(t, byte(0x33), data[0])
+			requireFilled(t, data[1:], lowerValue(partial))
+		})
 	}
 }
