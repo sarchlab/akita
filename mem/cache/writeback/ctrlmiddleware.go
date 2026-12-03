@@ -252,6 +252,7 @@ func (m *ctrlMiddleware) handleReset(req messaging.Msg) bool {
 	next := &m.pipeline.comp.State
 	spec := m.pipeline.comp.Spec
 	blockSize := 1 << spec.Log2BlockSize
+	clear(next.WriteHits)
 	cache.DirectoryReset(
 		&next.DirectoryState, spec.NumSets, spec.NumWays, blockSize)
 	next.MSHRState = cache.MSHRState{}

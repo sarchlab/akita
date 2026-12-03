@@ -73,6 +73,7 @@ type Spec struct {
     SetIndexing cache.SetIndexing // omitted mapping uses the default hash
 
     // Optional arbitration settings; zero values keep the previous timing.
+    SameLineWriteHitInterval int    // directory issue spacing for hits to one line (cycles)
     TagBanks cache.TagBanks // tag lookup ports per bank
     DirAdmitWindow, DirIssueWindow   int
     BankAdmitWindow, BankIssueWindow int
@@ -199,6 +200,19 @@ an upward lane. Defaults are request width one and directory/bank width two;
 the directory output queue now holds two entries instead of one.
 
 ## Directory and bank arbitration
+
+`SameLineWriteHitInterval` controls ordinary write hits to a resident line.
+At zero (the default), the next write waits for the preceding write's ACK.
+A positive value lets the directory issue another write to the same line's bank
+input queue after that many cache cycles when the queue has space. For example,
+with an interval of two, writes can issue on cycles 10, 12 and 14. Bank width,
+backpressure and latency still determine when each write completes. At bank
+exit the cache applies each byte mask and sends a separate ACK in issue order.
+Reads, replacement and maintenance wait for outstanding writes to that line.
+Different lines have independent issue intervals. With this option active,
+independent pipeline lanes preserve the relative order of same-line accesses
+in the directory and same-line writes at the bank output.
+
 
 The directory and each bank take entries from an input queue and, after the
 pipeline, from an output queue. By default the directory queues and the bank

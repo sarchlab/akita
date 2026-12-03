@@ -34,6 +34,11 @@ type Spec struct {
 	BankLatency    int         `json:"bank_latency"`
 	NumWays        int         `json:"num_ways"`
 
+	// SameLineWriteHitInterval is the minimum number of cache cycles between
+	// directory issues of ordinary write hits to one resident line. Zero holds
+	// the line exclusively until the previous writer responds.
+	SameLineWriteHitInterval int `json:"same_line_write_hit_interval"`
+
 	// NumBanks is the number of banks and must be positive.
 	NumBanks             int `json:"num_banks"`
 	NumMSHREntries       int `json:"num_mshr_entries"`
@@ -162,6 +167,10 @@ type state struct {
 	Transactions   []transactionState   `json:"transactions"`
 	EvictingList   map[uint64]bool      `json:"evicting_list"`
 
+	// WriteHits tracks ordinary write-hit reservations by physical set/way,
+	// allocated only when same-line pipelining is enabled.
+	WriteHits []writeHitState `json:"write_hits,omitempty"`
+
 	// Buffers (transaction indices stored as int)
 	DirStageBuf           queueing.Buffer[int]   `json:"dir_stage_buf"`
 	DirToBankBufs         []queueing.Buffer[int] `json:"dir_to_bank_bufs"`
@@ -197,6 +206,11 @@ type state struct {
 	FlusherBlockToEvictRefs []blockRef    `json:"flusher_block_to_evict_refs"`
 	HasProcessingFlush      bool          `json:"has_processing_flush"`
 	ProcessingFlush         flushReqState `json:"processing_flush"`
+}
+
+type writeHitState struct {
+	Pending   int    `json:"pending"`
+	NextCycle uint64 `json:"next_cycle"`
 }
 
 // allocTransaction stores t in the Transactions slice and returns its index.
