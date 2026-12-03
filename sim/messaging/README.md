@@ -203,6 +203,11 @@ type Connection interface {
 A connection moves messages from outgoing to incoming buffers. `direct.Connection`
 in `sim/messaging/direct` is the simplest implementation.
 
+A port calls `NotifySend` with itself when its outgoing buffer changes from
+empty to non-empty. Connections may rely on this to find the ports that have
+messages, so custom ports must not skip it. Connections identify the source by
+its `AsRemote` name.
+
 ### PortOwner
 
 ```go

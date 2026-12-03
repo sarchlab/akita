@@ -7,6 +7,7 @@ import (
 	"io"
 	"reflect"
 	"sync"
+	"sync/atomic"
 
 	"github.com/sarchlab/akita/v5/internal/assembly"
 	"github.com/sarchlab/akita/v5/internal/componentcheckpoint"
@@ -30,11 +31,34 @@ type State struct {
 type ports struct {
 	ports   []messaging.Port
 	portMap map[messaging.RemotePort]int
+
+	// pending[i] marks that ports[i] may hold outgoing messages, so forward
+	// only peeks at marked ports. NotifySend sets the mark and forward clears it
+	// once it sees the port's outgoing buffer empty.
+	//
+	// The marks are deliberately not part of State, although they change at
+	// run time: they are a skip hint derived from the port buffers, which the
+	// ports checkpoint themselves. A set mark only means "look at this port",
+	// so marking every port on LoadCheckpoint restores exactly.
+	//
+	// A mark is 1 when set and 0 when clear. The slice only grows during
+	// setup, with plain appends; after that the elements are read and written
+	// only through sync/atomic, because ports may notify from concurrently
+	// running handlers.
+	pending []uint32
 }
 
 func (p *ports) addPort(port messaging.Port, name messaging.RemotePort) {
 	p.ports = append(p.ports, port)
 	p.portMap[name] = len(p.ports) - 1
+
+	p.pending = append(p.pending, 1)
+}
+
+func (p *ports) markAllPending() {
+	for i := range p.pending {
+		atomic.StoreUint32(&p.pending[i], 1)
+	}
 }
 
 func (p *ports) getPortByName(name messaging.RemotePort) messaging.Port {
@@ -100,8 +124,25 @@ func (c *Connection) NotifyAvailable(_ messaging.Port) {
 	c.ticks.TickNow()
 }
 
-// NotifySend is called by a port to notify the connection can start ticking.
-func (c *Connection) NotifySend(_ messaging.Port) {
+// NotifySend is called by a bound port when its outgoing buffer becomes
+// non-empty. It marks the port for forwarding and starts ticking. The port is
+// identified by name, so a port wrapper and the port it embeds are the same
+// port. A nil port only starts ticking. A port panics unless its name is bound
+// here and it is attached to this connection, so an unattached port that only
+// shares a bound port's name cannot mark that port.
+func (c *Connection) NotifySend(port messaging.Port) {
+	if port != nil {
+		name := port.AsRemote()
+		portIndex, found := c.ports.portMap[name]
+		if !found || port.Connection() != messaging.Connection(c) {
+			panic(fmt.Sprintf(
+				"direct: connection %q notified by port %q, which is not bound to it",
+				c.name, name,
+			))
+		}
+		atomic.StoreUint32(&c.ports.pending[portIndex], 1)
+	}
+
 	c.ticks.TickNow()
 }
 
@@ -114,14 +155,28 @@ func (c *Connection) Handle(_ timing.Event) {
 }
 
 // forward moves the messages waiting in the plugged-in ports to their
-// destinations, starting from a round-robin port.
+// destinations, starting from a round-robin port. It checks every port's
+// mark but peeks only at the ports marked pending, in the same order as
+// peeking at every port.
 func (c *Connection) forward() bool {
 	numPorts := len(c.ports.ports)
 	madeProgress := false
 
 	for i := range numPorts {
 		portID := (i + c.State.NextPortID) % numPorts
-		madeProgress = c.forwardMany(c.ports.ports[portID]) || madeProgress
+		pending := &c.ports.pending[portID]
+		if atomic.LoadUint32(pending) == 0 {
+			continue
+		}
+
+		// Clear the mark before looking at the buffer, so a send that
+		// arrives while the port is being drained keeps its mark.
+		atomic.StoreUint32(pending, 0)
+		moved, drained := c.forwardMany(c.ports.ports[portID])
+		if !drained {
+			atomic.StoreUint32(pending, 1)
+		}
+		madeProgress = moved || madeProgress
 	}
 
 	c.State.NextPortID = (c.State.NextPortID + 1) % numPorts
@@ -129,24 +184,25 @@ func (c *Connection) forward() bool {
 	return madeProgress
 }
 
-func (c *Connection) forwardMany(port messaging.Port) bool {
-	madeProgress := false
+// forwardMany delivers the port's outgoing messages until the port is empty or
+// the destination of its head message is full. drained reports that it saw
+// the outgoing buffer empty.
+func (c *Connection) forwardMany(port messaging.Port) (madeProgress, drained bool) {
 	for {
 		head, ok := port.PeekOutgoing()
 		if !ok {
-			break
+			return madeProgress, true
 		}
 		dst := head.Dst
 		dstPort := c.ports.getPortByName(dst)
 		if !dstPort.CanDeliver() {
-			break
+			return madeProgress, false
 		}
 
 		dstPort.Deliver(head)
 		madeProgress = true
 		port.RetrieveOutgoing()
 	}
-	return madeProgress
 }
 
 // SaveCheckpoint writes the connection's State and tick-scheduler guard.
@@ -154,7 +210,10 @@ func (c *Connection) SaveCheckpoint(w io.Writer) error {
 	return componentcheckpoint.Write(w, c.State, c.ticks)
 }
 
-// LoadCheckpoint restores the State and tick-scheduler guard (best effort).
+// LoadCheckpoint restores the State and tick-scheduler guard (best effort). It
+// marks every port pending, because the restored port buffers may hold
+// messages regardless of the marks left from before the load.
 func (c *Connection) LoadCheckpoint(r io.Reader) error {
+	c.ports.markAllPending()
 	return componentcheckpoint.Read(r, &c.State, c.ticks)
 }
