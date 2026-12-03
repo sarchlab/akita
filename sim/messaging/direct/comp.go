@@ -33,7 +33,7 @@ type ports struct {
 	portMap map[messaging.RemotePort]int
 
 	// pending[i] marks that ports[i] may hold outgoing messages, so forward
-	// only visits marked ports. NotifySend sets the mark and forward clears it
+	// only peeks at marked ports. NotifySend sets the mark and forward clears it
 	// once it sees the port's outgoing buffer empty.
 	//
 	// The marks are deliberately not part of State, although they change at
@@ -41,22 +41,23 @@ type ports struct {
 	// ports checkpoint themselves. A set mark only means "look at this port",
 	// so marking every port on LoadCheckpoint restores exactly.
 	//
-	// The slice only grows during setup. The marks are atomic because ports
-	// may notify from concurrently running handlers.
-	pending []atomic.Bool
+	// A mark is 1 when set and 0 when clear. The slice only grows during
+	// setup, with plain appends; after that the elements are read and written
+	// only through sync/atomic, because ports may notify from concurrently
+	// running handlers.
+	pending []uint32
 }
 
 func (p *ports) addPort(port messaging.Port, name messaging.RemotePort) {
 	p.ports = append(p.ports, port)
 	p.portMap[name] = len(p.ports) - 1
 
-	p.pending = append(p.pending, atomic.Bool{})
-	p.pending[len(p.pending)-1].Store(true)
+	p.pending = append(p.pending, 1)
 }
 
 func (p *ports) markAllPending() {
 	for i := range p.pending {
-		p.pending[i].Store(true)
+		atomic.StoreUint32(&p.pending[i], 1)
 	}
 }
 
@@ -138,7 +139,7 @@ func (c *Connection) NotifySend(port messaging.Port) {
 				c.name, name,
 			))
 		}
-		c.ports.pending[portIndex].Store(true)
+		atomic.StoreUint32(&c.ports.pending[portIndex], 1)
 	}
 
 	c.ticks.TickNow()
@@ -153,8 +154,9 @@ func (c *Connection) Handle(_ timing.Event) {
 }
 
 // forward moves the messages waiting in the plugged-in ports to their
-// destinations, starting from a round-robin port. It visits only the ports
-// marked pending, in the same order as visiting every port.
+// destinations, starting from a round-robin port. It checks every port's
+// mark but peeks only at the ports marked pending, in the same order as
+// peeking at every port.
 func (c *Connection) forward() bool {
 	numPorts := len(c.ports.ports)
 	madeProgress := false
@@ -162,16 +164,16 @@ func (c *Connection) forward() bool {
 	for i := range numPorts {
 		portID := (i + c.State.NextPortID) % numPorts
 		pending := &c.ports.pending[portID]
-		if !pending.Load() {
+		if atomic.LoadUint32(pending) == 0 {
 			continue
 		}
 
 		// Clear the mark before looking at the buffer, so a send that
 		// arrives while the port is being drained keeps its mark.
-		pending.Store(false)
+		atomic.StoreUint32(pending, 0)
 		moved, drained := c.forwardMany(c.ports.ports[portID])
 		if !drained {
-			pending.Store(true)
+			atomic.StoreUint32(pending, 1)
 		}
 		madeProgress = moved || madeProgress
 	}

@@ -7,10 +7,10 @@ between them in a single tick, with no routing overhead or bandwidth modeling.
 ## How It Works
 
 A `Connection` maintains a set of plugged-in ports. Each tick, it round-robins
-through the ports that may hold outgoing messages, peeks at each port's outgoing
-buffer, resolves the destination port by name, and delivers the message directly. Messages are
-delivered in the same tick they are sent (subject to the connection's tick
-frequency).
+through the ports, skips those not marked as possibly holding outgoing messages,
+peeks at each remaining port's outgoing buffer, resolves the destination port by
+name, and delivers the message directly. Messages are delivered in the same tick
+they are sent (subject to the connection's tick frequency).
 
 This makes `direct.Connection` ideal for connecting components that are
 logically adjacent — for example, a cache and its memory controller, or
@@ -77,9 +77,9 @@ index advances by one each tick, ensuring no port is permanently starved.
 
 ## Pending Ports
 
-The connection keeps a pending mark per port and skips unmarked ports, so a tick
-costs time in proportion to the ports that have messages. Skipping does not
-change the delivery order.
+The connection keeps a pending mark per port. Each tick still checks the mark of
+every bound port, but it locks and peeks only the marked ports, so ports without
+messages cost one mark check each. Skipping does not change the delivery order.
 
 - A port starts marked when it is bound.
 - `NotifySend(port)` marks the port. A port must call it when its outgoing buffer
