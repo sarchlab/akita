@@ -25,7 +25,7 @@ func (ds *directoryStage) Tick() (madeProgress bool) {
 
 	next.DirStep = step + 1
 	if ds.cache.comp.Spec.SameLineWriteHitInterval > 0 {
-		madeProgress = next.DirPipeline.DrainReadyOrdered(&next.DirPostPipelineBuf, ds.sameLine) || madeProgress
+		madeProgress = next.DirPipeline.DrainReadyOrdered(&next.DirPostPipelineBuf, ds.mustKeepOrder) || madeProgress
 	} else {
 		madeProgress = next.DirPipeline.DrainReady(&next.DirPostPipelineBuf) || madeProgress
 	}
@@ -35,12 +35,15 @@ func (ds *directoryStage) Tick() (madeProgress bool) {
 	return madeProgress
 }
 
-// Same-line accesses must arrive at the issue window in admission order.
-func (ds *directoryStage) sameLine(i, j int) bool {
+// Keep writes ordered with reads and writes to the same line.
+func (ds *directoryStage) mustKeepOrder(i, j int) bool {
 	c := ds.cache.comp
 	a, b := &c.State.Transactions[i], &c.State.Transactions[j]
 	if a.MaintenanceLookup || b.MaintenanceLookup {
 		return true
+	}
+	if !a.HasWrite && !b.HasWrite {
+		return false
 	}
 	x, xp := ds.transAddrPID(a)
 	y, yp := ds.transAddrPID(b)
@@ -53,8 +56,8 @@ func (ds *directoryStage) sameLine(i, j int) bool {
 // it within DirIssueWindow may pass it, except those for the same line. Any
 // other reason to wait stalls the queue. This keeps same-line order among the
 // entries of the post-pipeline buffer only: with independent lanes, the
-// pipeline in front of it can already have delivered two transactions in the
-// opposite order. DirPipelineStall selects a pipeline that keeps their order.
+// pipeline in front of it may already have reordered independent accesses.
+// Pipelined write hits preserve same-line dependencies during that traversal.
 func (ds *directoryStage) processTransaction() bool {
 	spec := ds.cache.comp.Spec
 	next := &ds.cache.comp.State
@@ -452,6 +455,7 @@ func (ds *directoryStage) doWriteHit(
 
 // A write can share a lock held by other resident write hits. A fill,
 // replacement, maintenance operation, or live reader retains exclusivity.
+// When issue spacing is the remaining gate, wake the cache on the eligible cycle.
 func (ds *directoryStage) canWriteHit(set, way int) bool {
 	c := ds.cache.comp
 	block := &c.State.DirectoryState.Sets[set].Blocks[way]

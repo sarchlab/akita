@@ -59,12 +59,12 @@ type Spec struct {
     Log2BlockSize       uint64      // Cache line size = 1 << Log2BlockSize
     BankLatency         int         // Cycles per bank read/write
     DirLatency          int         // Directory steps; NumReqPerCycle steps run per cycle
-    NumWays    int         // Ways per set
+    NumWays             int         // Ways per set
     NumBanks            int         // Positive number of banks
-    NumMSHREntries        int         // MSHR capacity
+    NumMSHREntries      int         // MSHR capacity
     NumSets             int         // Number of sets in the directory
     WriteBufferCapacity int         // Max lines in the write buffer
-    MaxInFlightFetches    int         // Concurrent fetches to lower memory
+    MaxInFlightFetches  int         // Concurrent fetches to lower memory
     MaxInFlightEvictions int         // Concurrent evictions to lower memory
 
     // Routing is read directly from Spec.
@@ -73,8 +73,8 @@ type Spec struct {
     SetIndexing cache.SetIndexing // omitted mapping uses the default hash
 
     // Optional arbitration settings; zero values keep the previous timing.
-    SameLineWriteHitInterval int    // directory issue spacing for hits to one line (cycles)
-    TagBanks cache.TagBanks // tag lookup ports per bank
+    SameLineWriteHitInterval int            // directory issue spacing for hits to one line (cycles)
+    TagBanks                 cache.TagBanks // tag lookup ports per bank
     DirAdmitWindow, DirIssueWindow   int
     BankAdmitWindow, BankIssueWindow int
     DirAdmitQueueCapacity, DirIssueQueueCapacity   int
@@ -209,10 +209,7 @@ with an interval of two, writes can issue on cycles 10, 12 and 14. Bank width,
 backpressure and latency still determine when each write completes. At bank
 exit the cache applies each byte mask and sends a separate ACK in issue order.
 Reads, replacement and maintenance wait for outstanding writes to that line.
-Different lines have independent issue intervals. With this option active,
-independent pipeline lanes preserve the relative order of same-line accesses
-in the directory and same-line writes at the bank output.
-
+Different lines have independent issue intervals.
 
 The directory and each bank take entries from an input queue and, after the
 pipeline, from an output queue. By default the directory queues and the bank
@@ -333,7 +330,7 @@ The three behave alike while the output queue has room. The `sim/queueing`
 package README gives the exact rules under "Stall behavior". A stage with a
 latency of zero has no pipeline, so its setting has no effect.
 
-The order matters for the directory. With `"lane-independent"`, a younger
+With the default write hit interval of zero and `"lane-independent"`, a younger
 lookup can pass an older one whenever it becomes able to leave first in
 another lane. A younger read that is issued before an older write to the same
 line then returns the old data. It takes a directory pipeline of at least two
@@ -352,16 +349,20 @@ So starting two lookups together does not keep their order. The write-back
 directory also runs `NumReqPerCycle` steps per cycle, so requests that arrive
 in one cycle can start their lookups in different steps.
 
-This is how the cache behaved before the setting existed, and no other
-setting causes it. Tag banks make it more likely, because they start lookups
-that arrive together in different cycles. A configuration that enables
+Tag banks make this more likely because they can start lookups that arrive
+together in different cycles. A configuration that uses a zero interval and enables
 `TagBanks` should therefore normally choose `"last-stage-blocking"` or
 `"global-stall"` for `DirPipelineStall`. The cache does not enforce that.
 The arbitration windows keep same-line order only among the entries they see
 in their own queue; they do not restore an order that the pipeline has
 changed.
 
-The bank pipelines carry no such hazard: a block is locked while a write to
-it is in a bank, so two accesses whose order matters are never in a bank
-pipeline together. `BankPipelineStall` is there to model the bank's timing
-under backpressure.
+A positive `SameLineWriteHitInterval` orders each same-line pair containing
+a write at the directory pipeline exit. Two reads of the same line and
+accesses to independent lines still follow the selected stall behavior.
+Maintenance lookups keep their place relative to every other lookup.
+
+With a zero interval, an exclusive write holds its way through bank completion.
+With a positive interval, several writes can occupy independent bank lanes for
+one way. They drain in issue order, even under output backpressure. Unrelated
+writes can still leave first. Reads and replacement wait for the last write.

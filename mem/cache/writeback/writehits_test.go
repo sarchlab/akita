@@ -38,6 +38,79 @@ func TestSameLineWriteHitInterval(t *testing.T) {
 	}
 }
 
+func TestWriteHitsKeepDirectoryOrderUnderPressure(t *testing.T) {
+	spec := backedUpDirectorySpec()
+	spec.SameLineWriteHitInterval = 1
+	r := newArbRig(t, spec)
+	backUpDirectoryOutput(r, 1, 2)
+	requireBackedUp(t, r, "enabled")
+	requireSplitLanes(t, r, "enabled")
+	r.run()
+	got := r.results()
+	require.Less(t, got["writeA"].cycle, got["readA"].cycle)
+	require.Equal(t, byte(0x11), got["readA"].data[0])
+}
+
+func TestPipelinedWritesPreserveIndependentReadTiming(t *testing.T) {
+	run := func(interval int) map[string]uint64 {
+		spec := backedUpDirectorySpec()
+		spec.SameLineWriteHitInterval = interval
+		r := newArbRig(t, spec)
+		r.prime(lineA, lineB, lineC, lineD)
+		r.get(100, "readC", lineC)
+		r.put(100, "writeC", lineC, 0x22)
+		r.get(100, "readD", lineD)
+		r.get(106, "readB", lineB)
+		r.get(107, "olderA", lineA)
+		r.get(108, "youngerA", lineA)
+		requireBackedUp(t, r, "read-read")
+		r.run()
+		return r.cycles()
+	}
+	baseline := run(0)
+	require.Less(t, baseline["youngerA"], baseline["olderA"])
+	require.Equal(t, baseline, run(1), "independent reads retain their original issue timing")
+}
+
+func TestWriteHitsKeepBankOrderUnderPressure(t *testing.T) {
+	spec := arbSpec()
+	spec.NumBanks, spec.BankWidth, spec.BankLatency = 1, 2, 2
+	spec.SameLineWriteHitInterval = 1
+	r := newSleepRig(t, spec, 2)
+	r.write(1, lineA, 0)
+	r.write(1, lineE, 7) // The two ACKs block Top.
+	r.write(25, lineB, 4)
+	r.write(25, lineC, 5) // Fill the bank output queue.
+	r.write(50, lineD, 6)
+	r.write(51, lineA, 1) // Behind D in lane 0.
+	r.write(52, lineA, 2) // Ready in lane 1 before the preceding A.
+	r.at(70, func() {
+		s := &r.comp.State
+		require.Equal(t, 2, s.BankPostPipelineBufs[0].Size())
+		lanes := map[byte]int{}
+		for _, stage := range s.BankPipelines[0].Stages() {
+			lanes[s.Transactions[stage.Item].WriteData[0]] = stage.Lane
+		}
+		require.Equal(t, map[byte]int{6: 0, 1: 0, 2: 1}, lanes)
+	})
+	var ids []uint64
+	// Release two output slots together so D and a ready head in another
+	// lane can drain before D's lane advances again.
+	for n := range 7 {
+		r.at(uint64(80+3*(n/2)), func() {
+			msg, ok := r.top.RetrieveOutgoing()
+			require.True(t, ok)
+			ids = append(ids, msg.RspTo)
+		})
+	}
+	require.NoError(t, r.engine.Run())
+	require.Less(t, ids[5], ids[6], "the older A write must receive its ACK first")
+	set, way, found := spec.SetIndexing.Lookup(&r.comp.State.DirectoryState, spec.NumSets, arbLine, 0, lineA)
+	require.True(t, found)
+	block := r.comp.State.DirectoryState.Sets[set].Blocks[way]
+	require.Equal(t, byte(2), r.comp.Resources.Storage.Read(block.CacheAddress, 1)[0])
+}
+
 func TestWriteMissRetainsExclusiveOwnership(t *testing.T) {
 	spec := arbSpec()
 	spec.SameLineWriteHitInterval = 1
