@@ -7,8 +7,8 @@ between them in a single tick, with no routing overhead or bandwidth modeling.
 ## How It Works
 
 A `Connection` maintains a set of plugged-in ports. Each tick, it round-robins
-through all ports, peeks at each port's outgoing buffer, resolves the
-destination port by name, and delivers the message directly. Messages are
+through the ports that may hold outgoing messages, peeks at each port's outgoing
+buffer, resolves the destination port by name, and delivers the message directly. Messages are
 delivered in the same tick they are sent (subject to the connection's tick
 frequency).
 
@@ -74,6 +74,23 @@ When component A sends a message to component B:
 
 The connection uses round-robin scheduling across ports. The starting port
 index advances by one each tick, ensuring no port is permanently starved.
+
+## Pending Ports
+
+The connection keeps a pending mark per port and skips unmarked ports, so a tick
+costs time in proportion to the ports that have messages. Skipping does not
+change the delivery order.
+
+- A port starts marked when it is bound.
+- `NotifySend(port)` marks the port. A port must call it when its outgoing buffer
+  changes from empty to non-empty, as `twowaybuffered.Port` does. The port is
+  matched by name, so a wrapper that embeds a port may notify with the embedded
+  port. A port that is not bound to the connection panics.
+- The mark is cleared when the connection sees the port's outgoing buffer empty.
+  It stays when delivery stops at a full destination.
+
+The marks are not in `State`. They are derived from the port buffers, and
+loading a checkpoint marks every port.
 
 ## Limitations
 
