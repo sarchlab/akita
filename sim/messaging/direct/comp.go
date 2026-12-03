@@ -127,13 +127,14 @@ func (c *Connection) NotifyAvailable(_ messaging.Port) {
 // NotifySend is called by a bound port when its outgoing buffer becomes
 // non-empty. It marks the port for forwarding and starts ticking. The port is
 // identified by name, so a port wrapper and the port it embeds are the same
-// port. A nil port only starts ticking; a port that is not bound to this
-// connection panics.
+// port. A nil port only starts ticking. A port panics unless its name is bound
+// here and it is attached to this connection, so an unattached port that only
+// shares a bound port's name cannot mark that port.
 func (c *Connection) NotifySend(port messaging.Port) {
 	if port != nil {
 		name := port.AsRemote()
 		portIndex, found := c.ports.portMap[name]
-		if !found {
+		if !found || port.Connection() != messaging.Connection(c) {
 			panic(fmt.Sprintf(
 				"direct: connection %q notified by port %q, which is not bound to it",
 				c.name, name,

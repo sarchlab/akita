@@ -85,7 +85,8 @@ messages cost one mark check each. Skipping does not change the delivery order.
 - `NotifySend(port)` marks the port. A port must call it when its outgoing buffer
   changes from empty to non-empty, as `twowaybuffered.Port` does. The port is
   matched by name, so a wrapper that embeds a port may notify with the embedded
-  port. A port that is not bound to the connection panics.
+  port. A port panics unless its name is bound and it is attached to this
+  connection; sharing a bound port's name is not enough.
 - The mark is cleared when the connection sees the port's outgoing buffer empty.
   It stays when delivery stops at a full destination.
 

@@ -175,6 +175,32 @@ func TestNotifySendPanicsForUnboundPort(t *testing.T) {
 	require.Equal(t, []int{0, 0}, f.peeks())
 }
 
+func TestNotifySendPanicsForUnattachedPortWithBoundName(t *testing.T) {
+	f := newPendingFixture(t, 2, 4)
+
+	// The impostor has the name of bound port 0, so BindPort rejects it and
+	// it stays unattached.
+	impostor := twowaybuffered.MakeBuilder().WithSimulation(f.sim).Build()
+	impostor.BindOwner(&bindingOwner{}, string(f.ports[0].AsRemote()))
+	require.Panics(t, func() { f.conn.BindPort(impostor) })
+	require.Nil(t, impostor.Connection())
+
+	require.PanicsWithValue(t,
+		`direct: connection "Conn" notified by port "Owner0.Port", `+
+			`which is not bound to it`,
+		func() { f.conn.NotifySend(impostor) })
+
+	// A port attached to another connection under the same name is also
+	// rejected.
+	other := NewConnection("Other", f.sim, timing.GHz)
+	other.BindPort(impostor)
+	require.Panics(t, func() { f.conn.NotifySend(impostor) })
+
+	// Neither notification marked the bound port of that name.
+	require.False(t, f.conn.forward())
+	require.Equal(t, []int{0, 0}, f.peeks())
+}
+
 func TestLoadCheckpointMarksEveryPortPending(t *testing.T) {
 	f := newPendingFixture(t, 3, 4)
 
