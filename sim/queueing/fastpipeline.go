@@ -345,7 +345,7 @@ func (p *FastPipeline[T]) rigidAdmissionAfter(elapsed uint64) (lane int, nextCyc
 // when items leave in the order they were pushed, the oldest item if it is
 // ready. Only the head of a lane can be ready. With independent lanes a
 // blocked lane does not hold back others.
-func (p *FastPipeline[T]) oldestReady(elapsed uint64) (int, bool) {
+func (p *FastPipeline[T]) oldestReady(elapsed uint64, ordered func(T, T) bool) (int, bool) {
 	if len(p.entries) == 0 {
 		return 0, false
 	}
@@ -360,12 +360,25 @@ func (p *FastPipeline[T]) oldestReady(elapsed uint64) (int, bool) {
 			continue
 		}
 		seen[e.Lane] = 1
-		if p.progressAfter(e, elapsed) == p.numStages {
+		if p.progressAfter(e, elapsed) == p.numStages && !p.waitsForOlder(i, ordered) {
 			return i, true
 		}
 	}
 
 	return 0, false
+}
+
+// waitsForOlder is only relevant when an independent lane would bypass an
+// older resident item. The normal oldest-first path skips the scan.
+func (p *FastPipeline[T]) waitsForOlder(i int, ordered func(T, T) bool) bool {
+	if ordered != nil {
+		for _, older := range p.entries[:i] {
+			if ordered(older.Item, p.entries[i].Item) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Peek returns the item that leaves next without removing it: the oldest
@@ -374,7 +387,7 @@ func (p *FastPipeline[T]) oldestReady(elapsed uint64) (int, bool) {
 // item.
 func (p *FastPipeline[T]) Peek() (T, bool) {
 	if len(p.entries) != 0 {
-		if i, ok := p.oldestReady(p.elapsed()); ok {
+		if i, ok := p.oldestReady(p.elapsed(), nil); ok {
 			return p.entries[i].Item, true
 		}
 	}
@@ -417,12 +430,12 @@ func (p *FastPipeline[T]) Pop() (T, bool) {
 	}
 	p.sync()
 
-	return p.popReady()
+	return p.popReady(nil)
 }
 
 // popReady removes the item that leaves next from a synchronized pipeline.
-func (p *FastPipeline[T]) popReady() (T, bool) {
-	i, ok := p.oldestReady(0)
+func (p *FastPipeline[T]) popReady(ordered func(T, T) bool) (T, bool) {
+	i, ok := p.oldestReady(0, ordered)
 	if !ok {
 		var zero T
 		return zero, false
@@ -445,6 +458,14 @@ func (p *FastPipeline[T]) popReady() (T, bool) {
 // does not fit stays ready in its lane. Each lane delivers at most one item
 // per cycle.
 func (p *FastPipeline[T]) DrainReady(sink Sink[T]) bool {
+	return p.DrainReadyOrdered(sink, nil)
+}
+
+// DrainReadyOrdered is like DrainReady, but leaves a younger lane head in
+// the pipeline while ordered(older, younger) holds for any older resident.
+// Independent ready heads can still drain. A nil predicate imposes no extra
+// order. The predicate must not modify the pipeline.
+func (p *FastPipeline[T]) DrainReadyOrdered(sink Sink[T], ordered func(T, T) bool) bool {
 	if len(p.entries) == 0 {
 		return false
 	}
@@ -452,7 +473,7 @@ func (p *FastPipeline[T]) DrainReady(sink Sink[T]) bool {
 
 	moved := false
 	for sink.CanPush() {
-		item, ok := p.popReady()
+		item, ok := p.popReady(ordered)
 		if !ok {
 			break
 		}

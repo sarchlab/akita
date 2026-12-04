@@ -7,6 +7,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem/vm"
 
 	"github.com/sarchlab/akita/v5/sim/tasks"
+	"github.com/sarchlab/akita/v5/sim/timing"
 )
 
 type directoryStage struct {
@@ -23,11 +24,30 @@ func (ds *directoryStage) Tick() (madeProgress bool) {
 	madeProgress = ds.acceptNewTransaction() || madeProgress
 
 	next.DirStep = step + 1
-	madeProgress = next.DirPipeline.DrainReady(&next.DirPostPipelineBuf) || madeProgress
+	if ds.cache.comp.Spec.SameLineWriteHitInterval > 0 {
+		madeProgress = next.DirPipeline.DrainReadyOrdered(&next.DirPostPipelineBuf, ds.mustKeepOrder) || madeProgress
+	} else {
+		madeProgress = next.DirPipeline.DrainReady(&next.DirPostPipelineBuf) || madeProgress
+	}
 
 	madeProgress = ds.processTransaction() || madeProgress
 
 	return madeProgress
+}
+
+// Keep writes ordered with reads and writes to the same line.
+func (ds *directoryStage) mustKeepOrder(i, j int) bool {
+	c := ds.cache.comp
+	a, b := &c.State.Transactions[i], &c.State.Transactions[j]
+	if a.MaintenanceLookup || b.MaintenanceLookup {
+		return true
+	}
+	if !a.HasWrite && !b.HasWrite {
+		return false
+	}
+	x, xp := ds.transAddrPID(a)
+	y, yp := ds.transAddrPID(b)
+	return xp == yp && x>>c.Spec.Log2BlockSize == y>>c.Spec.Log2BlockSize
 }
 
 // processTransaction issues transactions that have left the directory
@@ -36,8 +56,8 @@ func (ds *directoryStage) Tick() (madeProgress bool) {
 // it within DirIssueWindow may pass it, except those for the same line. Any
 // other reason to wait stalls the queue. This keeps same-line order among the
 // entries of the post-pipeline buffer only: with independent lanes, the
-// pipeline in front of it can already have delivered two transactions in the
-// opposite order. DirPipelineStall selects a pipeline that keeps their order.
+// pipeline in front of it may already have reordered independent accesses.
+// Pipelined write hits preserve same-line dependencies during that traversal.
 func (ds *directoryStage) processTransaction() bool {
 	spec := ds.cache.comp.Spec
 	next := &ds.cache.comp.State
@@ -106,7 +126,6 @@ func (ds *directoryStage) waitsForLine(trans *transactionState, blocked *cache.B
 		return false
 	}
 
-	next := &ds.cache.comp.State
 	addr, pid := ds.transAddrPID(trans)
 	line, _ := getCacheLineID(addr, spec.Log2BlockSize)
 
@@ -114,14 +133,27 @@ func (ds *directoryStage) waitsForLine(trans *transactionState, blocked *cache.B
 		return true
 	}
 
-	if !spec.SetIndexing.LineHazard(&next.DirectoryState, &next.MSHRState,
-		spec.NumSets, 1<<spec.Log2BlockSize, pid, line, trans.HasWrite) {
+	if !ds.lineHazard(pid, line, trans.HasWrite) {
 		return false
 	}
 
 	blocked.Add(pid, line)
 
 	return true
+}
+
+func (ds *directoryStage) lineHazard(pid vm.PID, line uint64, write bool) bool {
+	c := ds.cache.comp
+	s, spec := &c.State, c.Spec
+	if !write || spec.SameLineWriteHitInterval == 0 {
+		return spec.SetIndexing.LineHazard(&s.DirectoryState, &s.MSHRState,
+			spec.NumSets, 1<<spec.Log2BlockSize, pid, line, write)
+	}
+	if _, ok := cache.MSHRQuery(&s.MSHRState, pid, line); ok {
+		return false
+	}
+	set, way, found := spec.SetIndexing.Lookup(&s.DirectoryState, spec.NumSets, 1<<spec.Log2BlockSize, pid, line)
+	return found && !ds.canWriteHit(set, way)
 }
 
 // evicting reports whether the line that an access targets is still being
@@ -409,13 +441,44 @@ func (ds *directoryStage) doWriteHit(
 	trans *transactionState,
 	setID, wayID int,
 ) bool {
-	next := &ds.cache.comp.State
-	block := &next.DirectoryState.Sets[setID].Blocks[wayID]
-	if block.IsLocked || block.ReadCount > 0 {
+	if !ds.canWriteHit(setID, wayID) || !ds.writeToBank(transIdx, trans, setID, wayID) {
 		return false
 	}
+	c := ds.cache.comp
+	if interval := c.Spec.SameLineWriteHitInterval; interval > 0 {
+		slot := &c.State.WriteHits[setID*c.Spec.NumWays+wayID]
+		slot.Pending++
+		slot.NextCycle = ds.cache.currentCycle() + uint64(interval)
+	}
+	return true
+}
 
-	return ds.writeToBank(transIdx, trans, setID, wayID)
+// A write can share a lock held by other resident write hits. A fill,
+// replacement, maintenance operation, or live reader retains exclusivity.
+// When issue spacing is the remaining gate, wake the cache on the eligible cycle.
+func (ds *directoryStage) canWriteHit(set, way int) bool {
+	c := ds.cache.comp
+	block := &c.State.DirectoryState.Sets[set].Blocks[way]
+	if c.Spec.SameLineWriteHitInterval == 0 {
+		return !block.IsLocked && block.ReadCount == 0
+	}
+	slot := &c.State.WriteHits[set*c.Spec.NumWays+way]
+	if block.ReadCount > 0 || (block.IsLocked && slot.Pending == 0) {
+		return false
+	}
+	if slot.NextCycle > ds.cache.currentCycle() {
+		c.TickAt(timing.VTimeInPicoSec(slot.NextCycle) * c.Spec.Freq.Period())
+		return false
+	}
+	return true
+}
+
+// A new occupant of this way never inherits the replaced line's issue delay.
+func (ds *directoryStage) resetWriteHit(set, way int) {
+	c := ds.cache.comp
+	if c.Spec.SameLineWriteHitInterval > 0 {
+		c.State.WriteHits[set*c.Spec.NumWays+way] = writeHitState{}
+	}
 }
 
 func (ds *directoryStage) doWriteMiss(transIdx int, trans *transactionState) bool {
@@ -447,7 +510,11 @@ func (ds *directoryStage) writeFullLineMiss(transIdx int, trans *transactionStat
 		return ds.evict(transIdx, trans, victimSetID, victimWayID)
 	}
 
-	return ds.writeToBank(transIdx, trans, victimSetID, victimWayID)
+	if !ds.writeToBank(transIdx, trans, victimSetID, victimWayID) {
+		return false
+	}
+	ds.resetWriteHit(victimSetID, victimWayID)
+	return true
 }
 
 func (ds *directoryStage) writePartialLineMiss(transIdx int, trans *transactionState) bool {
@@ -572,6 +639,7 @@ func (ds *directoryStage) evict(
 
 	cacheLineID, _ := getCacheLineID(addr, spec.Log2BlockSize)
 
+	ds.resetWriteHit(victimSetID, victimWayID)
 	ds.updateTransForEviction(transIdx, trans, victimSetID, victimWayID, pid, cacheLineID)
 	ds.updateVictimBlockMetaData(victimSetID, victimWayID, cacheLineID, pid)
 
@@ -688,6 +756,7 @@ func (ds *directoryStage) fetch(
 	trans.BlockWayID = wayID
 	trans.HasBlock = true
 
+	ds.resetWriteHit(setID, wayID)
 	ds.updateBlockForFetch(next, setID, wayID, cacheLineID, pid)
 
 	ds.cache.comp.TaskTracker().AddTag(tasks.Tag{

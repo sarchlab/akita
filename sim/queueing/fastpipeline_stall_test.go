@@ -664,3 +664,26 @@ func BenchmarkFastPipelineSaturatedCycleByStall(b *testing.B) {
 		})
 	}
 }
+
+func TestDrainReadyOrderedPreservesDependenciesAcrossLanes(t *testing.T) {
+	p, clock := newTestPipeline(3, 2)
+	p.Push(0)
+	clock.to(1)
+	p.Push(1) // Behind item 0 in lane 0.
+	clock.to(2)
+	p.Push(2) // Depends on item 1.
+	p.Push(3) // Independent.
+	clock.to(6)
+
+	sink := MakeBuffer[int](4)
+	ordered := func(older, younger int) bool { return older == 1 && younger == 2 }
+	require.True(t, p.DrainReadyOrdered(&sink, ordered))
+	require.Equal(t, []int{0, 3}, sink.Elements())
+	require.False(t, p.DrainReadyOrdered(&sink, ordered))
+	due, ok := p.NextReadyTime()
+	require.True(t, ok, "the younger ready head must not hide the older head's wake")
+	require.Equal(t, timing.VTimeInPicoSec(7), due)
+	clock.to(7)
+	require.True(t, p.DrainReadyOrdered(&sink, ordered))
+	require.Equal(t, []int{0, 3, 1, 2}, sink.Elements())
+}

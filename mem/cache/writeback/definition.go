@@ -82,6 +82,10 @@ func (s *state) Initialize(c *Comp) {
 		BankDownwardInflightTransCounts: make([]int, numBanks),
 	}
 
+	if spec.SameLineWriteHitInterval > 0 {
+		initial.WriteHits = make([]writeHitState, spec.NumSets*spec.NumWays)
+	}
+
 	cache.DirectoryReset(&initial.DirectoryState,
 		spec.NumSets, spec.NumWays, 1<<spec.Log2BlockSize)
 
@@ -168,6 +172,7 @@ func validateArbitration(spec Spec) error {
 		name  string
 		value int
 	}{
+		{"SameLineWriteHitInterval", spec.SameLineWriteHitInterval},
 		{"DirAdmitWindow", spec.DirAdmitWindow},
 		{"DirIssueWindow", spec.DirIssueWindow},
 		{"BankAdmitWindow", spec.BankAdmitWindow},

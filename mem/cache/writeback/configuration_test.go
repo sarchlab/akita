@@ -69,6 +69,7 @@ func stepDirectory(c *Comp) {
 
 func TestInvalidDirectGeometryAndWidths(t *testing.T) {
 	for _, modify := range []func(*Spec){
+		func(s *Spec) { s.SameLineWriteHitInterval = -1 },
 		func(s *Spec) { s.NumSets = 0 }, func(s *Spec) { s.NumWays = 0 },
 		func(s *Spec) { s.Log2BlockSize = 63 }, func(s *Spec) { s.NumSets = 8; s.Log2BlockSize = 62 },
 		func(s *Spec) { s.NumBanks = 0 }, func(s *Spec) { s.DirectoryWidth = 0 },

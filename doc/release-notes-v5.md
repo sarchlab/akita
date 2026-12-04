@@ -485,6 +485,15 @@ cycles.
   bounds the write-back bank output scan, which looked at the whole queue
   before and still does at zero. The write-through bank windows are accepted
   but have nothing to pass.
+- Write-back caches can pipeline resident same-line write hits with
+  `SameLineWriteHitInterval` in cache cycles. Its default of zero keeps the
+  exclusive write timing of earlier versions. Each write still commits and
+  responds separately at bank completion. Enabling overlap preserves the order
+  of same-line pairs involving a write in the directory and the order of
+  same-line writes at the bank output.
+- `FastPipeline.DrainReadyOrdered` takes a predicate on older and younger
+  items. An independent lane can drain past an older resident item when the
+  predicate permits it. Waiting heads keep their existing pipeline slots.
 - A positive write-back `BankIssueWindow` or `BankIssueQueueCapacity` must be
   at least `BankWidth`; smaller values are rejected. The bank keeps up to
   `BankWidth - 1` evictions in flight, and a returning fill has to be visible

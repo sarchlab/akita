@@ -56,6 +56,13 @@ func (s *bankStage) tickPipeline() bool {
 	next := &s.cache.comp.State
 	bankPipeline := &next.BankPipelines[s.bankID]
 	bankPostBuf := &next.BankPostPipelineBufs[s.bankID]
+	if s.cache.comp.Spec.SameLineWriteHitInterval > 0 {
+		return bankPipeline.DrainReadyOrdered(bankPostBuf, func(i, j int) bool {
+			a, b := &next.Transactions[i], &next.Transactions[j]
+			return a.Action == bankWriteHit && b.Action == bankWriteHit &&
+				a.BlockSetID == b.BlockSetID && a.BlockWayID == b.BlockWayID
+		})
+	}
 	return bankPipeline.DrainReady(bankPostBuf)
 }
 
@@ -299,6 +306,14 @@ func (s *bankStage) finalizeWriteHit(transIdx int, trans *transactionState) bool
 
 	nextBlock.IsValid = true
 	nextBlock.IsLocked = false
+	if spec.SameLineWriteHitInterval > 0 {
+		slot := &next.WriteHits[trans.BlockSetID*spec.NumWays+trans.BlockWayID]
+		// Full-line misses also finish here, but hold an exclusive lock.
+		if slot.Pending > 0 {
+			slot.Pending--
+			nextBlock.IsLocked = slot.Pending > 0
+		}
+	}
 	nextBlock.IsDirty = true
 	nextBlock.DirtyMask = dirtyMask
 
