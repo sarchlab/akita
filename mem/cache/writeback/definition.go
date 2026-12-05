@@ -12,6 +12,7 @@ import (
 // DefaultSpec returns the component's default configuration.
 func DefaultSpec() Spec {
 	return Spec{
+		SetIndexing:          cache.SetIndexing{Mapping: cache.SetMappingHash},
 		Freq:                 1 * timing.GHz,
 		NumReqPerCycle:       1,
 		Log2BlockSize:        6,
@@ -79,6 +80,10 @@ func (s *state) Initialize(c *Comp) {
 		BankPostPipelineBufs:            bankPostBufs,
 		BankInflightTransCounts:         make([]int, numBanks),
 		BankDownwardInflightTransCounts: make([]int, numBanks),
+	}
+
+	if spec.SameLineWriteHitInterval > 0 {
+		initial.WriteHits = make([]writeHitState, spec.NumSets*spec.NumWays)
 	}
 
 	cache.DirectoryReset(&initial.DirectoryState,
@@ -156,6 +161,9 @@ func validateSpec(spec Spec) error {
 		return err
 	}
 
+	if err := spec.SetIndexing.Validate(); err != nil {
+		return fmt.Errorf("SetIndexing: %w", err)
+	}
 	return spec.Bottom.Validate()
 }
 
@@ -164,6 +172,7 @@ func validateArbitration(spec Spec) error {
 		name  string
 		value int
 	}{
+		{"SameLineWriteHitInterval", spec.SameLineWriteHitInterval},
 		{"DirAdmitWindow", spec.DirAdmitWindow},
 		{"DirIssueWindow", spec.DirIssueWindow},
 		{"BankAdmitWindow", spec.BankAdmitWindow},

@@ -207,6 +207,7 @@ stalled rigid pipeline reports false from `CanPush`, `NextReadyTime`, and
 | `Pop() (T, bool)` | Remove the oldest pushed ready item |
 | `UpdateReady(update func(T) T)` | Apply idempotent work to every ready lane head, oldest first, keeping results attached while blocked |
 | `DrainReady(sink Sink[T]) bool` | Move ready heads into a sink, oldest first, while it has room; true if any moved |
+| `DrainReadyOrdered(sink Sink[T], ordered func(older, younger T) bool) bool` | Drain ready heads while preserving the order of any pair for which the predicate returns true. A younger dependent head stays in its lane until the older item leaves. Other eligible heads can drain. A nil predicate gives the same behavior as `DrainReady`. |
 | `NextReadyTime() (timing.VTimeInPicoSec, bool)` | Earliest future clock edge at which a lane head becomes ready, assuming no further pops; already-ready heads are excluded |
 | `NextPushTime() (timing.VTimeInPicoSec, bool)` | Earliest time `CanPush` holds without a pop: the current time if a lane is free, otherwise the next clock edge if one frees there; false when all lanes are full |
 | `Pause()` / `Resume()` | Stop item progress at the end of the previous cycle; resume with the current cycle as the first that counts. Both deadlines report false while paused |

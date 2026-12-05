@@ -17,6 +17,27 @@ coalesce outstanding misses. All state is plain JSON-serializable data (no
 pointers or interfaces), so it satisfies `modeling.ValidateState` and can be
 checkpointed.
 
+## Directory set indexing
+
+Both cache components default to `cache.SetMappingHash`. An omitted `Mapping`
+also uses hash indexing. To select modulo indexing for a router that stripes
+individual lines across 16 slices, configure each cache with:
+
+```go
+spec := writeback.DefaultSpec()
+spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 16}
+```
+
+Given `line = address / lineSize`, the router selects `line % 16` and the
+directory selects `(line / 16) % NumSets`. Modulo requires a positive
+`LineStride` measured in global cache lines. Use 1 for ordinary modulo and
+match the router's slice count when it stripes one line at a time. A different
+stride can leave sets unreachable. Hash indexing takes no stride parameter.
+Configure upstream routing and tag-bank arbitration separately.
+The free directory helpers retain hash
+indexing; custom cache components can call the methods on `cache.SetIndexing`
+to use the policy in their own Spec.
+
 ## Key Types
 
 ### Directory state
@@ -68,12 +89,14 @@ type MSHRState struct {
 | Function | Purpose |
 |---|---|
 | `DirectoryReset(ds, numSets, numWays, blockSize)` | Initialize an empty directory with default LRU ordering. |
+| `SetIndexing.SetID`, `Lookup`, `FindVictim`, `LineHazard` | Use the configured set mapping for directory operations. |
 | `DirectoryLookup(ds, numSets, blockSize, pid, addr)` | Find the `(setID, wayID, found)` for a cache-line-aligned `pid+addr`. |
 | `DirectoryFindVictim(ds, numSets, blockSize, addr)` | Pick an eviction victim in LRU order, skipping locked ways and ways with `ReadCount > 0`. |
 | `DirectoryVisit(ds, setID, wayID)` | Move a way to the MRU position. |
 
-`DirectoryLookup` maps an address to a set via
-`addr / blockSize % numSets` and matches on `IsValid && Tag == addr && PID`.
+`DirectoryLookup` selects the set using the default hash (`DirectorySetID`).
+`SetIndexing.Lookup` uses the configured mapping. Both look for a valid block
+with the requested address and PID in the selected set.
 
 ## MSHR Operations
 

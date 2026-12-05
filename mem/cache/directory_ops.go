@@ -12,7 +12,7 @@ import "github.com/sarchlab/akita/v5/mem/vm"
 // reach only 16 of its 256 sets -> ~1/16 of capacity).
 //
 // To keep every set reachable regardless of which low bits the interleaver
-// consumed, the block id is run through the splitmix64 finalizer (an avalanche
+// consumed, the block id is run through the MurmurHash3 fmix64 finalizer (an avalanche
 // hash: each input bit affects every output bit) before the modulo. A simple
 // XOR fold of a couple of fixed shift amounts is not enough — for wide
 // directories the injected entropy aliases bits that are themselves part of the
@@ -21,7 +21,9 @@ import "github.com/sarchlab/akita/v5/mem/vm"
 // grows with the set count). The full-avalanche mix has no such residual: it
 // reaches 100% of the sets for every interleave stride / slice count / set
 // count. The stored tag is the full address, so lookups remain correct; only
-// the set distribution changes.
+// the set distribution changes. For a router that stripes individual lines,
+// SetMappingModulo can index by the slice-local line number when LineStride
+// matches the number of slices.
 func DirectorySetID(addr uint64, blockSize, numSets int) int {
 	h := addr / uint64(blockSize)
 	h ^= h >> 33
@@ -43,7 +45,18 @@ func DirectoryLookup(
 	pid vm.PID,
 	addr uint64,
 ) (int, int, bool) {
-	setID := DirectorySetID(addr, blockSize, numSets)
+	return (SetIndexing{}).Lookup(ds, numSets, blockSize, pid, addr)
+}
+
+// Lookup finds the matching tag and PID using the configured set mapping.
+func (index SetIndexing) Lookup(
+	ds *DirectoryState,
+	numSets int,
+	blockSize int,
+	pid vm.PID,
+	addr uint64,
+) (int, int, bool) {
+	setID := index.SetID(addr, blockSize, numSets)
 	set := &ds.Sets[setID]
 
 	for wayID, block := range set.Blocks {
@@ -67,7 +80,17 @@ func DirectoryFindVictim(
 	blockSize int,
 	addr uint64,
 ) (int, int) {
-	setID := DirectorySetID(addr, blockSize, numSets)
+	return (SetIndexing{}).FindVictim(ds, numSets, blockSize, addr)
+}
+
+// FindVictim selects a replacement in the configured set.
+func (index SetIndexing) FindVictim(
+	ds *DirectoryState,
+	numSets int,
+	blockSize int,
+	addr uint64,
+) (int, int) {
+	setID := index.SetID(addr, blockSize, numSets)
 	set := &ds.Sets[setID]
 
 	for _, wayID := range set.LRUOrder {
