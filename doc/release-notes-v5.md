@@ -555,3 +555,12 @@ reorder described under the cache arbitration notes above. A configuration
 that enables `TagBanks` should normally choose one of the two for
 `DirPipelineStall`; the cache does not enforce it. A stage with a latency of
 zero has no pipeline, so its setting has no effect.
+
+## Write policy by requester
+
+The write-through cache can give the writes of single requesters a write
+policy of their own. `Spec.SourceWritePolicies` lists a source port and one of
+`write-around`, `write-evict`, and `write-through` per entry. The writes of
+every other requester follow `Spec.WritePolicy`, and reads are not affected.
+An empty list keeps the cache as it was. See
+[a policy for one requester](../mem/cache/writethrough/README.md#a-policy-for-one-requester).

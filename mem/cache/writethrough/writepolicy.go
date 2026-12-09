@@ -33,13 +33,13 @@ func writeTransIsReady(trans *transactionState) bool {
 }
 
 // handleWriteHit dispatches to the correct write-hit handler based on
-// the Spec.WritePolicy.
+// the write policy of the request's source.
 func (d *directory) handleWriteHit(
 	trans *transactionState,
 	setID, wayID int,
 	postCoalesceIdx int,
 ) bool {
-	policy := d.cache.comp.Spec.writePolicy()
+	policy := d.cache.comp.Spec.writePolicyOf(trans.WriteMeta.Src)
 	switch policy {
 	case WritePolicyWriteAround:
 		return d.writearoundWriteHit(trans, setID, wayID, postCoalesceIdx)
@@ -53,12 +53,12 @@ func (d *directory) handleWriteHit(
 }
 
 // handleWriteMiss dispatches to the correct write-miss handler based on
-// the Spec.WritePolicy.
+// the write policy of the request's source.
 func (d *directory) handleWriteMiss(
 	trans *transactionState,
 	postCoalesceIdx int,
 ) issueOutcome {
-	policy := d.cache.comp.Spec.writePolicy()
+	policy := d.cache.comp.Spec.writePolicyOf(trans.WriteMeta.Src)
 	switch policy {
 	case WritePolicyWriteAround:
 		return issuedIf(d.writearoundWriteMiss(trans, postCoalesceIdx))

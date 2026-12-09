@@ -19,6 +19,15 @@ const (
 	WritePolicyWriteThrough WritePolicy = "write-through"
 )
 
+// SourceWritePolicy gives the writes of one requester a write policy of their
+// own.
+type SourceWritePolicy struct {
+	// Source is the port the write requests come from.
+	Source messaging.RemotePort `json:"source"`
+	// Policy is "write-around", "write-evict" or "write-through".
+	Policy WritePolicy `json:"policy"`
+}
+
 // Spec contains immutable configuration for the writethrough.
 type Spec struct {
 	// Lower memory routing configuration.
@@ -39,6 +48,12 @@ type Spec struct {
 	// Valid values: "write-around" (default, also used when empty),
 	// "write-evict", "write-through".
 	WritePolicy WritePolicy `json:"write_policy"`
+
+	// SourceWritePolicies replaces WritePolicy for the writes that arrive from
+	// the listed ports. Every other write, and every read, is handled as
+	// without it. A write to a line that is being fetched is merged into the
+	// fetched line under every policy.
+	SourceWritePolicies []SourceWritePolicy `json:"source_write_policies"`
 	// Pipeline widths are entries per cycle. Internal output queues hold one
 	// cycle of their pipeline width; other stage queues use NumReqPerCycle.
 	DirectoryWidth int `json:"directory_width"`
@@ -120,6 +135,18 @@ func (s Spec) writePolicy() WritePolicy {
 	}
 
 	return s.WritePolicy
+}
+
+// writePolicyOf returns the write policy for a write from src: the policy
+// that SourceWritePolicies lists for the port, or else writePolicy.
+func (s Spec) writePolicyOf(src messaging.RemotePort) WritePolicy {
+	for _, p := range s.SourceWritePolicies {
+		if p.Source == src {
+			return p.Policy
+		}
+	}
+
+	return s.writePolicy()
 }
 
 // Ports holds the writethrough's ports.

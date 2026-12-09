@@ -43,12 +43,33 @@ handles the commands on the `Control` port (see [Ports](#ports)).
 | `write-evict` | Write through to `Bottom` and invalidate the local line. | Write through to `Bottom`; line is not allocated. |
 | `write-through` | Write line locally and write through to `Bottom`. | Allocate a victim line; partial writes fetch-and-merge through `Bottom`, full-line writes install directly. |
 
+### A policy for one requester
+
+`SourceWritePolicies` gives the writes that arrive from a listed port a policy
+of their own. The writes of every other requester follow `WritePolicy`, and
+reads are not affected. A cache in front of memory can so keep what its usual
+requesters write and drop the lines that a copy engine writes around them:
+
+```go
+spec.WritePolicy = writethrough.WritePolicyWriteThrough
+spec.SourceWritePolicies = []writethrough.SourceWritePolicy{
+    {Source: "DMA.ToMem", Policy: writethrough.WritePolicyWriteEvict},
+}
+```
+
+Each entry names a source and one of the three policies, and a source is
+listed once. The policy is chosen when the directory handles the write, from
+the `Src` of the request. A write to a line that is being fetched is merged
+into the fetched line whatever its policy, as before. A line that a
+`write-evict` write drops keeps its place in the replacement order of its set
+until it is replaced.
+
 ## Key Types
 
 - **Spec** — immutable config: `Freq`, `Log2BlockSize`, `NumWays`,
   `NumSets`, `NumBanks`, `NumMSHREntries`, `NumReqPerCycle`,
-  `MaxInFlightRequests`, `BankLatency`, `DirLatency`, `WritePolicy`, the
-  address-mapper fields, [`SetIndexing`](../README.md#directory-set-indexing), and the optional
+  `MaxInFlightRequests`, `BankLatency`, `DirLatency`, `WritePolicy`,
+  `SourceWritePolicies`, the address-mapper fields, [`SetIndexing`](../README.md#directory-set-indexing), and the optional
   [arbitration settings](#directory-and-bank-arbitration): `TagBanks`, the four
   `...Window` fields, the four `...QueueCapacity` fields, and the two
   `...PipelineStall` fields. `NumSets` specifies the directory geometry;

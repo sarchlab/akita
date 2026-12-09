@@ -133,6 +133,9 @@ func validateSpec(spec Spec) error {
 	default:
 		return fmt.Errorf("unsupported write policy %q", spec.WritePolicy)
 	}
+	if err := validateSourceWritePolicies(spec.SourceWritePolicies); err != nil {
+		return err
+	}
 	if spec.NumSets <= 0 || spec.NumWays <= 0 || spec.Log2BlockSize >= 63 {
 		return fmt.Errorf("cache geometry must have positive sets and ways and a block exponent below 63")
 	}
@@ -153,6 +156,31 @@ func validateSpec(spec Spec) error {
 		return fmt.Errorf("SetIndexing: %w", err)
 	}
 	return spec.Bottom.Validate()
+}
+
+// validateSourceWritePolicies requires a named source, listed once, and a
+// named policy in every entry: an empty policy would not say which one the
+// source gets.
+func validateSourceWritePolicies(policies []SourceWritePolicy) error {
+	for i, p := range policies {
+		if p.Source == "" {
+			return fmt.Errorf("SourceWritePolicies[%d] names no source", i)
+		}
+
+		switch p.Policy {
+		case WritePolicyWriteAround, WritePolicyWriteEvict, WritePolicyWriteThrough:
+		default:
+			return fmt.Errorf("unsupported write policy %q for source %q", p.Policy, p.Source)
+		}
+
+		for _, earlier := range policies[:i] {
+			if earlier.Source == p.Source {
+				return fmt.Errorf("SourceWritePolicies lists source %q twice", p.Source)
+			}
+		}
+	}
+
+	return nil
 }
 
 func validateArbitration(spec Spec) error {

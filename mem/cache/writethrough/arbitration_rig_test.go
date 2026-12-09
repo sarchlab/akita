@@ -54,16 +54,22 @@ type arbRig struct {
 	lower      map[uint64][]byte
 	labels     map[uint64]string
 	ctrlCycles []uint64
+
+	// lowerReads counts the fetches lower memory took, and lowerWrites maps
+	// the address of a write to the cycle in which lower memory took it.
+	lowerReads  int
+	lowerWrites map[uint64]uint64
 }
 
 func newArbRig(t *testing.T, spec Spec) *arbRig {
 	t.Helper()
 
 	r := &arbRig{
-		sleepRig: newSleepRig(t, spec, 64),
-		t:        t,
-		lower:    map[uint64][]byte{},
-		labels:   map[uint64]string{},
+		sleepRig:    newSleepRig(t, spec, 64),
+		t:           t,
+		lower:       map[uint64][]byte{},
+		labels:      map[uint64]string{},
+		lowerWrites: map[uint64]uint64{},
 	}
 	r.ctrl.AcceptHook(ctrlSendRecorder{r})
 
@@ -162,11 +168,13 @@ func (r *arbRig) answerLower(at uint64) {
 
 		switch payload := req.Payload.(type) {
 		case memprotocol.ReadReq:
+			r.lowerReads++
 			offset := payload.Address % arbLine
 			line := r.lowerLine(payload.Address)
 			data := append([]byte(nil), line[offset:offset+payload.AccessByteSize]...)
 			rsp, bytes = memprotocol.DataReadyRsp{Data: data}, len(data)+4
 		case memprotocol.WriteReq:
+			r.lowerWrites[payload.Address] = r.comp.Spec.Freq.Cycle(r.engine.CurrentTime())
 			offset := payload.Address % arbLine
 			line := r.lowerLine(payload.Address)
 			for i, b := range payload.Data {
