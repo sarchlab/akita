@@ -21,7 +21,9 @@ func (ds *directoryStage) Tick() (madeProgress bool) {
 	step := ds.cache.dirAdmissionStep(ds.cache.currentCycle())
 
 	next.DirStep = step
-	madeProgress = ds.acceptNewTransaction() || madeProgress
+	if next.DirStageBuf.Size() > 0 {
+		madeProgress = ds.acceptNewTransaction() || madeProgress
+	}
 
 	next.DirStep = step + 1
 	if ds.cache.comp.Spec.SameLineWriteHitInterval > 0 {
@@ -30,7 +32,9 @@ func (ds *directoryStage) Tick() (madeProgress bool) {
 		madeProgress = next.DirPipeline.DrainReady(&next.DirPostPipelineBuf) || madeProgress
 	}
 
-	madeProgress = ds.processTransaction() || madeProgress
+	if next.DirPostPipelineBuf.Size() > 0 {
+		madeProgress = ds.processTransaction() || madeProgress
+	}
 
 	return madeProgress
 }

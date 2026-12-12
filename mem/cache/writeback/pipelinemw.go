@@ -20,12 +20,6 @@ type pipelineMW struct {
 	mshrStage   *mshrStage
 }
 
-// stage is one stage of the data pipeline. Tick advances it by one step and
-// reports whether it made progress.
-type stage interface {
-	Tick() bool
-}
-
 // createInternalStages creates the pipeline stages, one bank stage per bank.
 func (m *pipelineMW) createInternalStages() {
 	spec := m.comp.Spec
@@ -163,24 +157,53 @@ func (m *pipelineMW) runPipeline() bool {
 
 	spec := m.comp.Spec
 
-	madeProgress = m.runStage(m.mshrStage, spec.NumReqPerCycle) || madeProgress
+	next := &m.comp.State
+	n := spec.NumReqPerCycle
+	for i := 0; i < n && (next.HasProcessingMSHREntry || next.MSHRStageBuf.Size() != 0); i++ {
+		madeProgress = m.mshrStage.Tick() || madeProgress
+	}
 
 	for _, bs := range m.bankStages {
 		madeProgress = bs.Tick() || madeProgress
 	}
 
-	madeProgress = m.runStage(m.writeBuffer, spec.NumReqPerCycle) || madeProgress
-	madeProgress = m.runStage(m.dirStage, spec.NumReqPerCycle) || madeProgress
-	madeProgress = m.runStage(m.topParser, spec.NumReqPerCycle) || madeProgress
+	// The transport delivers new arrivals between component ticks. Retry
+	// pending internal work, but avoid polling idle ports for every lane.
+	for range n {
+		if !m.writeBuffer.Tick() {
+			if len(next.PendingEvictionIndices) == 0 && next.WriteBufferBuf.Size() == 0 {
+				break
+			}
+		} else {
+			madeProgress = true
+		}
+	}
+	madeProgress = m.runDirectory(n) || madeProgress
+	for range n {
+		if !m.topParser.Tick() {
+			if next.Maintenance.Command == 0 && len(next.Maintenance.Deferred) == 0 {
+				break
+			}
+		} else {
+			madeProgress = true
+		}
+	}
 
 	return madeProgress
 }
 
-func (m *pipelineMW) runStage(s stage, n int) bool {
+// runDirectory preserves every admission step, including steps following a
+// blocked head. Only a completely empty directory can advance in bulk.
+func (m *pipelineMW) runDirectory(n int) bool {
+	next := &m.comp.State
 	madeProgress := false
-	for range n {
-		madeProgress = s.Tick() || madeProgress
+	for i := 0; i < n; i++ {
+		if next.DirStageBuf.Size() == 0 && next.DirPostPipelineBuf.Size() == 0 &&
+			next.DirPipeline.Size() == 0 {
+			next.DirStep = m.dirAdmissionStep(m.currentCycle()) + uint64(n-i)
+			break
+		}
+		madeProgress = m.dirStage.Tick() || madeProgress
 	}
-
 	return madeProgress
 }

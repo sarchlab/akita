@@ -130,63 +130,141 @@ func (q *eventQueueImpl) Peek() (Event, bool) {
 	return q.events[0].event, true
 }
 
-// unsafeEventQueue is a lock-free event queue for single-threaded use.
-// It implements the EventQueue interface but without mutex overhead.
-// Used by SerialEngine where the Run loop is inherently single-threaded.
+// Same-time events are FIFO within each phase. A heap entry now
+// represents one occupied timestamp, not one event.
+type timeBucket struct {
+	at      VTimeInPicoSec
+	entries []queuedEvent
+	head    int
+}
+
+// unsafeEventQueue belongs to a single phase of the serial engine.
 type unsafeEventQueue struct {
-	foreground int
-	events     eventHeap
-	nextSeq    uint64
+	foreground, count int
+	active            map[VTimeInPicoSec]*timeBucket
+	heap              []*timeBucket
+	free              []*timeBucket
 }
 
-// newUnsafeEventQueue creates an unsafeEventQueue for single-threaded use.
 func newUnsafeEventQueue() *unsafeEventQueue {
-	return &unsafeEventQueue{events: make(eventHeap, 0)}
+	return &unsafeEventQueue{active: make(map[VTimeInPicoSec]*timeBucket)}
 }
 
-// Push adds an event to the event queue without locking.
 func (q *unsafeEventQueue) Push(evt Event) {
-	entry := queueEvent(evt, q.nextSeq)
-	q.events = append(q.events, entry)
-	if !entry.background {
+	t := evt.Time()
+	b := q.active[t]
+	if b == nil {
+		b = q.addBucket(t)
+	}
+	e := queueEvent(evt, 0)
+	if !e.background {
 		q.foreground++
 	}
-	q.nextSeq++
-	q.events.up(len(q.events) - 1)
-}
-
-// Pop returns the next earliest event without locking.
-func (q *unsafeEventQueue) Pop() (Event, bool) {
-	if len(q.events) > 0 && !q.events[0].background {
-		q.foreground--
+	q.count++
+	if b.head > 0 && len(b.entries) == cap(b.entries) && b.head >= len(b.entries)/2 {
+		n := copy(b.entries, b.entries[b.head:])
+		clear(b.entries[n:])
+		b.entries = b.entries[:n]
+		b.head = 0
 	}
-	return popHeap(&q.events)
+	b.entries = append(b.entries, e)
 }
 
-// Len returns the number of events in the queue without locking.
-func (q *unsafeEventQueue) Len() int {
-	return len(q.events)
+func (q *unsafeEventQueue) addBucket(t VTimeInPicoSec) *timeBucket {
+	var b *timeBucket
+	if n := len(q.free); n > 0 {
+		b = q.free[n-1]
+		q.free[n-1] = nil
+		q.free = q.free[:n-1]
+	} else {
+		b = &timeBucket{}
+	}
+	b.at = t
+	q.active[t] = b
+	i := len(q.heap)
+	q.heap = append(q.heap, nil)
+	for i > 0 {
+		parent := (i - 1) / 2
+		if q.heap[parent].at < t {
+			break
+		}
+		q.heap[i] = q.heap[parent]
+		i = parent
+	}
+	q.heap[i] = b
+	return b
 }
 
-// Peek returns the event in front of the queue without removing it.
-func (q *unsafeEventQueue) Peek() (Event, bool) {
-	if len(q.events) == 0 {
+func (q *unsafeEventQueue) Pop() (Event, bool) {
+	if q.count == 0 {
 		return nil, false
 	}
-	return q.events[0].event, true
+	b := q.heap[0]
+	e := b.entries[b.head]
+	b.entries[b.head] = queuedEvent{}
+	b.head++
+	if !e.background {
+		q.foreground--
+	}
+	q.count--
+	if b.head == len(b.entries) {
+		q.dropBucket(b)
+	}
+	return e.event, true
 }
 
-// snapshot returns the queue's events in pop order — by time, then schedule
-// order — without modifying the queue. Used to checkpoint the queue.
-func (q *unsafeEventQueue) snapshot() []Event {
-	sorted := append(eventHeap(nil), q.events...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted.less(i, j) })
-
-	out := make([]Event, len(sorted))
-	for i := range sorted {
-		out[i] = sorted[i].event
+func (q *unsafeEventQueue) dropBucket(b *timeBucket) {
+	delete(q.active, b.at)
+	// Bound retained storage after a transient burst of events.
+	if len(q.free) < 16 && cap(b.entries) <= 16384 {
+		b.entries = b.entries[:0]
+		b.head = 0
+		q.free = append(q.free, b)
 	}
+	n := len(q.heap) - 1
+	last := q.heap[n]
+	q.heap[n] = nil
+	q.heap = q.heap[:n]
+	if n == 0 {
+		return
+	}
+	i := 0
+	for {
+		child := 2*i + 1
+		if child >= n {
+			break
+		}
+		if child+1 < n && q.heap[child+1].at < q.heap[child].at {
+			child++
+		}
+		if last.at < q.heap[child].at {
+			break
+		}
+		q.heap[i] = q.heap[child]
+		i = child
+	}
+	q.heap[i] = last
+}
 
+func (q *unsafeEventQueue) Len() int { return q.count }
+
+func (q *unsafeEventQueue) Peek() (Event, bool) {
+	if q.count == 0 {
+		return nil, false
+	}
+	b := q.heap[0]
+	return b.entries[b.head].event, true
+}
+
+func (q *unsafeEventQueue) snapshot() []Event {
+	sorted := append([]*timeBucket(nil), q.heap...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].at < sorted[j].at })
+	out := make([]Event, 0, q.count)
+	for _, b := range sorted {
+		for _, e := range b.entries[b.head:] {
+			out = append(out, e.event)
+		}
+	}
 	return out
 }
 
