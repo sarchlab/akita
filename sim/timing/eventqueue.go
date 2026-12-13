@@ -140,9 +140,12 @@ type timeBucket struct {
 // unsafeEventQueue belongs to a single phase of the serial engine.
 type unsafeEventQueue struct {
 	foreground, count int
-	active            map[VTimeInPicoSec]*timeBucket
-	heap              []*timeBucket
-	free              []*timeBucket
+	// Keep the first event inline until a second push requires ordering.
+	// The inline slot and the heap are never occupied together.
+	single queuedEvent
+	active map[VTimeInPicoSec]*timeBucket
+	heap   []*timeBucket
+	free   []*timeBucket
 }
 
 func newUnsafeEventQueue() *unsafeEventQueue {
@@ -150,16 +153,28 @@ func newUnsafeEventQueue() *unsafeEventQueue {
 }
 
 func (q *unsafeEventQueue) Push(evt Event) {
-	t := evt.Time()
-	b := q.active[t]
-	if b == nil {
-		b = q.addBucket(t)
-	}
 	e := queueEvent(evt, 0)
 	if !e.background {
 		q.foreground++
 	}
 	q.count++
+	if q.count == 1 {
+		q.single = e
+		return
+	}
+	if q.single.event != nil {
+		q.enqueue(q.single)
+		q.single = queuedEvent{}
+	}
+	q.enqueue(e)
+}
+
+func (q *unsafeEventQueue) enqueue(e queuedEvent) {
+	t := e.event.Time()
+	b := q.active[t]
+	if b == nil {
+		b = q.addBucket(t)
+	}
 	if b.head > 0 && len(b.entries) == cap(b.entries) && b.head >= len(b.entries)/2 {
 		n := copy(b.entries, b.entries[b.head:])
 		clear(b.entries[n:])
@@ -198,17 +213,22 @@ func (q *unsafeEventQueue) Pop() (Event, bool) {
 	if q.count == 0 {
 		return nil, false
 	}
-	b := q.heap[0]
-	e := b.entries[b.head]
-	b.entries[b.head] = queuedEvent{}
-	b.head++
+	e := q.single
+	if e.event != nil {
+		q.single = queuedEvent{}
+	} else {
+		b := q.heap[0]
+		e = b.entries[b.head]
+		b.entries[b.head] = queuedEvent{}
+		b.head++
+		if b.head == len(b.entries) {
+			q.dropBucket(b)
+		}
+	}
 	if !e.background {
 		q.foreground--
 	}
 	q.count--
-	if b.head == len(b.entries) {
-		q.dropBucket(b)
-	}
 	return e.event, true
 }
 
@@ -248,14 +268,17 @@ func (q *unsafeEventQueue) dropBucket(b *timeBucket) {
 func (q *unsafeEventQueue) Len() int { return q.count }
 
 func (q *unsafeEventQueue) Peek() (Event, bool) {
-	if q.count == 0 {
-		return nil, false
+	if len(q.heap) == 0 {
+		return q.single.event, q.count != 0
 	}
 	b := q.heap[0]
 	return b.entries[b.head].event, true
 }
 
 func (q *unsafeEventQueue) snapshot() []Event {
+	if q.single.event != nil {
+		return []Event{q.single.event}
+	}
 	sorted := append([]*timeBucket(nil), q.heap...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].at < sorted[j].at })
 	out := make([]Event, 0, q.count)

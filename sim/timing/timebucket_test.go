@@ -38,3 +38,32 @@ func TestBucketDifferential(t *testing.T) {
 		}
 	}
 }
+
+func TestSingleEventRestoreAndPromotion(t *testing.T) {
+	first := MakeEventBase(1, 20, "handler")
+	first.Background = true
+	q := newUnsafeEventQueue()
+	q.Push(first)
+	r := newUnsafeEventQueue()
+	r.restore(q.snapshot())
+	if got, ok := r.Peek(); !ok || got != first || r.foreground != 0 {
+		t.Fatalf("restored queue: %v, %v, foreground %d", got, ok, r.foreground)
+	}
+	same := MakeEventBase(2, 20, "handler")
+	earlier := MakeEventBase(3, 10, "handler")
+	r.Push(same)
+	r.Push(earlier)
+	for i, want := range []struct {
+		event      Event
+		foreground int
+	}{{earlier, 1}, {first, 1}, {same, 0}} {
+		got, ok := r.Pop()
+		if !ok || got != want.event || r.foreground != want.foreground {
+			t.Fatalf("pop %d: %v, %v, foreground %d", i, got, ok, r.foreground)
+		}
+	}
+	r.Push(first)
+	if got, ok := r.Pop(); !ok || got != first || r.Len() != 0 || r.foreground != 0 {
+		t.Fatal("background event did not drain cleanly")
+	}
+}
