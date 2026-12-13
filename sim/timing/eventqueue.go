@@ -130,8 +130,7 @@ func (q *eventQueueImpl) Peek() (Event, bool) {
 	return q.events[0].event, true
 }
 
-// Same-time events are FIFO within each phase. A heap entry now
-// represents one occupied timestamp, not one event.
+// Each heap entry holds the FIFO for one timestamp within a phase.
 type timeBucket struct {
 	at      VTimeInPicoSec
 	entries []queuedEvent
@@ -268,9 +267,8 @@ func (q *unsafeEventQueue) snapshot() []Event {
 	return out
 }
 
-// restore pushes events as if freshly scheduled, re-assigning sequence numbers
-// in input order. Given events in pop order, this reproduces the original
-// (time, seq) ordering. The queue should be empty.
+// restore rebuilds an empty queue from a snapshot in pop order.
+// Appending to each bucket preserves the original order among ties.
 func (q *unsafeEventQueue) restore(events []Event) {
 	for _, e := range events {
 		q.Push(e)
