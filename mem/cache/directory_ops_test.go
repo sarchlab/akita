@@ -299,8 +299,19 @@ func TestDirectoryReset_Overwrite(t *testing.T) {
 // A contiguous 4 MiB working set must fit exactly in 16 line-striped slices
 // of 128 sets, 16 ways and 128-byte lines.
 func TestSliceLocalDirectoryCapacity(t *testing.T) {
+	for _, mapping := range []SetMapping{SetMappingModulo, SetMappingXOR} {
+		t.Run(string(mapping), func(t *testing.T) { testSliceLocalDirectoryCapacity(t, mapping) })
+	}
+}
+
+func testSliceLocalDirectoryCapacity(t *testing.T, mapping SetMapping) {
+	t.Helper()
 	const slices, sets, ways, block = 16, 128, 16, 128
-	index := SetIndexing{Mapping: SetMappingModulo, LineStride: slices}
+	index := SetIndexing{Mapping: mapping, LineStride: slices}.WithXORMasks(nil)
+	if mapping == SetMappingXOR {
+		index = SetIndexing{Mapping: mapping}.WithXORMasks(
+			[]uint64{16 | 2048, 32 | 4096, 64 | 8192, 128 | 16384, 256, 512, 1024})
+	}
 	var directories [slices]DirectoryState
 	for i := range directories {
 		DirectoryReset(&directories[i], sets, ways, block)
@@ -327,6 +338,32 @@ func TestSliceLocalDirectoryCapacity(t *testing.T) {
 	t.Logf("all %d lines hit on the second pass", lines)
 }
 
+func TestXORSetIndexing(t *testing.T) {
+	xor := SetIndexing{Mapping: SetMappingXOR}
+	index := xor.WithXORMasks([]uint64{1 | 4, 2 | 8})
+	if err := index.ValidateForGeometry(4, 128); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []int{0, 1, 2, 3, 1, 0, 3, 2, 2, 3, 0, 1, 3, 2, 1, 0} {
+		if got := index.SetID(uint64(i*128+127), 128, 4); got != want {
+			t.Errorf("line %d: got set %d, want %d", i, got, want)
+		}
+	}
+	for _, bad := range []SetSelector{
+		xor.WithXORMasks(nil),
+		xor.WithXORMasks([]uint64{1}),
+		SetIndexing{Mapping: SetMappingXOR, LineStride: 2}.WithXORMasks([]uint64{1, 2}),
+		SetIndexing{Mapping: SetMappingModulo, LineStride: 2}.WithXORMasks([]uint64{1, 2}),
+		SetIndexing{Mapping: SetMappingHash}.WithXORMasks([]uint64{1, 2}),
+		SetIndexing{}.WithXORMasks([]uint64{1, 2}),
+		xor.WithXORMasks([]uint64{1, 1 << 60}),
+	} {
+		if bad.ValidateForGeometry(4, 128) == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}
+
 func TestSetIndexingMapping(t *testing.T) {
 	const addr, block, sets = 448, 64, 16
 	for _, tc := range []struct {
@@ -347,9 +384,46 @@ func TestSetIndexingMapping(t *testing.T) {
 	}
 	for _, bad := range []SetIndexing{
 		{Mapping: "typo"}, {LineStride: 4}, {Mapping: SetMappingHash, LineStride: 1}, {Mapping: SetMappingModulo},
+		{Mapping: SetMappingXOR},
 	} {
 		if bad.Validate() == nil {
 			t.Errorf("unexpectedly accepted %+v", bad)
 		}
+	}
+}
+
+// SetIndexing is used as a comparable configuration value by existing builders.
+func TestSetIndexingRemainsComparable(t *testing.T) {
+	var zero SetIndexing
+	if zero != (SetIndexing{}) {
+		t.Fatal("unexpected nonzero indexing")
+	}
+	old := SetIndexing{Mapping: SetMappingModulo, LineStride: 16}
+	byIndex := map[SetIndexing]int{old: 1}
+	same := SetIndexing{Mapping: SetMappingModulo, LineStride: 16}
+	other := SetIndexing{Mapping: SetMappingModulo, LineStride: 1}
+	if old == zero || byIndex[same] != 1 || byIndex[other] != 0 {
+		t.Fatal("set mapping equality must include the stride")
+	}
+}
+
+func TestXORLineHazard(t *testing.T) {
+	const block = 128
+	const sets = 4
+	const addr = 5 * block
+	var ds DirectoryState
+	var ms MSHRState
+	DirectoryReset(&ds, sets, 2, block)
+	// Line 5 has even parity under the first mask and maps to set zero.
+	b := &ds.Sets[0].Blocks[0]
+	b.Tag, b.IsValid, b.IsLocked = addr, true, true
+	index := SetIndexing{Mapping: SetMappingXOR}.WithXORMasks([]uint64{1 | 4, 2 | 8})
+	if !index.LineHazard(&ds, &ms, sets, block, 0, addr, false) {
+		t.Fatal("a locked line must block a reader in its XOR-selected set")
+	}
+	b.IsLocked = false
+	b.ReadCount = 1
+	if index.LineHazard(&ds, &ms, sets, block, 0, addr, false) || !index.LineHazard(&ds, &ms, sets, block, 0, addr, true) {
+		t.Fatal("an outstanding reader should block only the write")
 	}
 }

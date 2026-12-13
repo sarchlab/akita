@@ -150,13 +150,13 @@ func (ds *directoryStage) lineHazard(pid vm.PID, line uint64, write bool) bool {
 	c := ds.cache.comp
 	s, spec := &c.State, c.Spec
 	if !write || spec.SameLineWriteHitInterval == 0 {
-		return spec.SetIndexing.LineHazard(&s.DirectoryState, &s.MSHRState,
+		return spec.SetSelector().LineHazard(&s.DirectoryState, &s.MSHRState,
 			spec.NumSets, 1<<spec.Log2BlockSize, pid, line, write)
 	}
 	if _, ok := cache.MSHRQuery(&s.MSHRState, pid, line); ok {
 		return false
 	}
-	set, way, found := spec.SetIndexing.Lookup(&s.DirectoryState, spec.NumSets, 1<<spec.Log2BlockSize, pid, line)
+	set, way, found := spec.SetSelector().Lookup(&s.DirectoryState, spec.NumSets, 1<<spec.Log2BlockSize, pid, line)
 	return found && !ds.canWriteHit(set, way)
 }
 
@@ -281,7 +281,7 @@ func (ds *directoryStage) doRead(transIdx int, trans *transactionState) bool {
 		return ds.handleReadMSHRHit(transIdx, trans, mshrIdx)
 	}
 
-	setID, wayID, blockFound := spec.SetIndexing.Lookup(
+	setID, wayID, blockFound := spec.SetSelector().Lookup(
 		&next.DirectoryState,
 		spec.NumSets, 1<<spec.Log2BlockSize,
 		trans.ReadPID, cachelineID)
@@ -344,10 +344,13 @@ func (ds *directoryStage) handleReadMiss(transIdx int, trans *transactionState) 
 	}
 
 	blockSize := 1 << spec.Log2BlockSize
-	victimSetID, victimWayID := spec.SetIndexing.FindVictim(
+	victimSetID, victimWayID := spec.SetSelector().FindVictim(
 		&next.DirectoryState,
 		spec.NumSets, blockSize,
 		cacheLineID)
+	if spec.InsertNonTemporalAtLRU && trans.ReadNonTemporal {
+		victimWayID = preferEmptyWay(&next.DirectoryState.Sets[victimSetID], victimWayID)
+	}
 	victim := &next.DirectoryState.Sets[victimSetID].Blocks[victimWayID]
 
 	if victim.IsLocked || victim.ReadCount > 0 {
@@ -396,7 +399,7 @@ func (ds *directoryStage) doWrite(transIdx int, trans *transactionState) bool {
 		return ok
 	}
 
-	setID, wayID, blockFound := spec.SetIndexing.Lookup(
+	setID, wayID, blockFound := spec.SetSelector().Lookup(
 		&next.DirectoryState,
 		spec.NumSets, 1<<spec.Log2BlockSize,
 		trans.WritePID, cachelineID)
@@ -500,7 +503,7 @@ func (ds *directoryStage) writeFullLineMiss(transIdx int, trans *transactionStat
 	cachelineID, _ := getCacheLineID(trans.WriteAddress, spec.Log2BlockSize)
 
 	blockSize := 1 << spec.Log2BlockSize
-	victimSetID, victimWayID := spec.SetIndexing.FindVictim(
+	victimSetID, victimWayID := spec.SetSelector().FindVictim(
 		&next.DirectoryState,
 		spec.NumSets, blockSize,
 		cachelineID)
@@ -531,7 +534,7 @@ func (ds *directoryStage) writePartialLineMiss(transIdx int, trans *transactionS
 	}
 
 	blockSize := 1 << spec.Log2BlockSize
-	victimSetID, victimWayID := spec.SetIndexing.FindVictim(
+	victimSetID, victimWayID := spec.SetSelector().FindVictim(
 		&next.DirectoryState,
 		spec.NumSets, blockSize,
 		cachelineID)
@@ -645,7 +648,7 @@ func (ds *directoryStage) evict(
 
 	ds.resetWriteHit(victimSetID, victimWayID)
 	ds.updateTransForEviction(transIdx, trans, victimSetID, victimWayID, pid, cacheLineID)
-	ds.updateVictimBlockMetaData(victimSetID, victimWayID, cacheLineID, pid)
+	ds.updateVictimBlockMetaData(victimSetID, victimWayID, cacheLineID, pid, trans.ReadNonTemporal)
 
 	ds.endDirPipeline(trans)
 	bankBuf.Push(transIdx)
@@ -661,7 +664,7 @@ func (ds *directoryStage) evict(
 func (ds *directoryStage) updateVictimBlockMetaData(
 	setID, wayID int,
 	cacheLineID uint64,
-	pid vm.PID,
+	pid vm.PID, nt bool,
 ) {
 	next := &ds.cache.comp.State
 	block := &next.DirectoryState.Sets[setID].Blocks[wayID]
@@ -669,7 +672,7 @@ func (ds *directoryStage) updateVictimBlockMetaData(
 	block.PID = uint32(pid)
 	block.IsLocked = true
 	block.IsDirty = false
-	cache.DirectoryVisit(&next.DirectoryState, setID, wayID)
+	ds.insertLine(setID, wayID, nt)
 }
 
 func (ds *directoryStage) updateTransForEviction(
@@ -761,7 +764,7 @@ func (ds *directoryStage) fetch(
 	trans.HasBlock = true
 
 	ds.resetWriteHit(setID, wayID)
-	ds.updateBlockForFetch(next, setID, wayID, cacheLineID, pid)
+	ds.updateBlockForFetch(next, setID, wayID, cacheLineID, pid, trans.ReadNonTemporal)
 
 	ds.cache.comp.TaskTracker().AddTag(tasks.Tag{
 		TaskID: trans.RecvTaskID,
@@ -794,14 +797,14 @@ func (ds *directoryStage) transAddrPID(
 
 func (ds *directoryStage) updateBlockForFetch(
 	next *state, setID, wayID int,
-	cacheLineID uint64, pid vm.PID,
+	cacheLineID uint64, pid vm.PID, nt bool,
 ) {
 	block := &next.DirectoryState.Sets[setID].Blocks[wayID]
 	block.IsLocked = true
 	block.Tag = cacheLineID
 	block.PID = uint32(pid)
 	block.IsValid = true
-	cache.DirectoryVisit(&next.DirectoryState, setID, wayID)
+	ds.insertLine(setID, wayID, nt)
 }
 
 func (ds *directoryStage) addMSHREntryBlock(
@@ -866,5 +869,36 @@ func (ds *directoryStage) endDirPipeline(trans *transactionState) {
 	if trans.DirPipelinePID != 0 {
 		ds.cache.comp.TaskTracker().EndTask(trans.DirPipelinePID)
 		trans.DirPipelinePID = 0
+	}
+}
+
+// A low-priority fill must not keep reusing one way while the set has space.
+func preferEmptyWay(set *cache.SetState, fallback int) int {
+	for _, w := range set.LRUOrder {
+		b := &set.Blocks[w]
+		if !b.IsValid && !b.IsLocked && b.ReadCount == 0 {
+			return w
+		}
+	}
+	return fallback
+}
+
+// Use the same insertion rule for clean replacements and dirty evictions.
+// Keep unused ways ahead of the incoming line for subsequent ordinary fills.
+func (ds *directoryStage) insertLine(setID, wayID int, nonTemporal bool) {
+	comp := ds.cache.comp
+	directory := &comp.State.DirectoryState
+	cache.DirectoryVisit(directory, setID, wayID)
+	if !nonTemporal || !comp.Spec.InsertNonTemporalAtLRU {
+		return
+	}
+	set := &directory.Sets[setID]
+	order := set.LRUOrder
+	for i, w := range order {
+		if set.Blocks[w].IsValid {
+			copy(order[i+1:], order[i:])
+			order[i] = wayID
+			return
+		}
 	}
 }

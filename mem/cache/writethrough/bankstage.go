@@ -207,6 +207,11 @@ func (s *bankStage) finalizeWriteFetchedTrans(
 	s.cache.storage.Write(nextBlock.CacheAddress, trans.Data)
 
 	nextBlock.DirtyMask = trans.WriteFetchedDirtyMask
+	if trans.HasRead && trans.ReadNonTemporal && s.cache.comp.Spec.DiscardNonTemporalFills {
+		// The fill still occupies the bank and returns its requested bytes.
+		// A hit never reaches this path.
+		nextBlock.IsValid = false
+	}
 	nextBlock.IsLocked = false
 
 	s.finishBank(trans)

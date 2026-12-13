@@ -12,12 +12,15 @@ type AddressToPortMapper interface {
 }
 
 // AddressMapper is immutable address-routing configuration. A single destination
-// receives every in-range address; multiple destinations repeat in address order.
+// receives every in-range address. Multiple destinations default to round-robin stripes.
 // Find requires a configuration that has passed Validate.
 type AddressMapper struct {
 	Destinations []messaging.RemotePort `json:"destinations"`
 	// InterleavingSize is the block size; required with multiple destinations.
 	InterleavingSize uint64 `json:"interleaving_size"`
+	// XORMasks optionally selects the destination with XORIndex on the
+	// absolute stripe number. Omit to keep modulo interleaving.
+	XORMasks []uint64 `json:"xor_masks"`
 	// RangeLow is inclusive. RangeHigh is exclusive; zero disables filtering.
 	RangeLow  uint64 `json:"range_low"`
 	RangeHigh uint64 `json:"range_high"`
@@ -36,7 +39,11 @@ func (m AddressMapper) Find(address uint64) messaging.RemotePort {
 	if len(m.Destinations) == 1 {
 		return m.Destinations[0]
 	}
-	return m.Destinations[(address/m.InterleavingSize)%uint64(len(m.Destinations))]
+	stripe := address / m.InterleavingSize
+	if len(m.XORMasks) > 0 {
+		return m.Destinations[XORIndex(stripe, m.XORMasks)]
+	}
+	return m.Destinations[stripe%uint64(len(m.Destinations))]
 }
 
 // Validate checks configuration. Component initializers call it before routing.
@@ -51,6 +58,11 @@ func (m AddressMapper) Validate() error {
 	}
 	if len(m.Destinations) > 1 && m.InterleavingSize == 0 {
 		return fmt.Errorf("address mapper: multiple destinations require a positive InterleavingSize")
+	}
+	if len(m.XORMasks) > 0 {
+		if err := ValidateXORIndex(m.XORMasks, len(m.Destinations), m.InterleavingSize); err != nil {
+			return fmt.Errorf("address mapper: %w", err)
+		}
 	}
 	if m.RangeHigh != 0 {
 		if m.RangeHigh <= m.RangeLow {

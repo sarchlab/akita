@@ -457,9 +457,16 @@ best effort: if it decodes, it is used; otherwise loading reports an error.
 
 ## Cache directory set indexing
 
-Select `Spec.SetIndexing.Mapping = cache.SetMappingModulo` and configure
-`LineStride` to use slice-local modulo indexing in either cache. Existing
-configurations keep the default address hash. See
+Both caches support `cache.SetMappingModulo` with a positive `LineStride`
+and `cache.SetMappingXOR` with top-level `SetXORMasks`. The default hash is unchanged.
+`mem.AddressMapper.XORMasks` optionally selects destinations by parity.
+`cache.SetIndexing` keeps its two scalar fields and supports Go equality and
+map keys. Both cache Specs store the optional masks under `set_xor_masks`.
+Custom caches can bind the masks with `SetIndexing.WithXORMasks` and call
+`ValidateForGeometry` on the resulting selector before lookup.
+The optional `memprotocol.ReadReq.NonTemporal` reuse hint can enable
+LRU insertion on write-back caches and fill discard on write-through
+caches. Both policies default to off. See
 [directory set indexing](../mem/cache/README.md#directory-set-indexing).
 
 ## Cache directory and bank arbitration (#635, #636)

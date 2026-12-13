@@ -104,6 +104,7 @@ func (s *intake) createTransaction(msg messaging.Msg) int {
 			HasRead:            true,
 			ReadMeta:           m,
 			ReadAddress:        content.Address,
+			ReadNonTemporal:    content.NonTemporal,
 			ReadAccessByteSize: content.AccessByteSize,
 			ReadPID:            content.PID,
 		}

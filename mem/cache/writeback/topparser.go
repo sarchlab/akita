@@ -46,6 +46,7 @@ func (p *topParser) acceptTop() bool {
 		trans.HasRead = true
 		trans.ReadMeta = msg
 		trans.ReadAddress = content.Address
+		trans.ReadNonTemporal = content.NonTemporal
 		trans.ReadAccessByteSize = content.AccessByteSize
 		trans.ReadPID = content.PID
 	case memprotocol.WriteReq:

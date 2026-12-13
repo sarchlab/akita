@@ -149,7 +149,7 @@ func validateSpec(spec Spec) error {
 		return err
 	}
 
-	if err := spec.SetIndexing.Validate(); err != nil {
+	if err := spec.SetSelector().ValidateForGeometry(spec.NumSets, 1<<spec.Log2BlockSize); err != nil {
 		return fmt.Errorf("SetIndexing: %w", err)
 	}
 	return spec.Bottom.Validate()

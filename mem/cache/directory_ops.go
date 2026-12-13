@@ -56,7 +56,18 @@ func (index SetIndexing) Lookup(
 	pid vm.PID,
 	addr uint64,
 ) (int, int, bool) {
-	setID := index.SetID(addr, blockSize, numSets)
+	return index.WithXORMasks(nil).Lookup(ds, numSets, blockSize, pid, addr)
+}
+
+// Lookup finds the matching tag and PID using the configured set mapping.
+func (s SetSelector) Lookup(
+	ds *DirectoryState,
+	numSets int,
+	blockSize int,
+	pid vm.PID,
+	addr uint64,
+) (int, int, bool) {
+	setID := s.SetID(addr, blockSize, numSets)
 	set := &ds.Sets[setID]
 
 	for wayID, block := range set.Blocks {
@@ -90,7 +101,17 @@ func (index SetIndexing) FindVictim(
 	blockSize int,
 	addr uint64,
 ) (int, int) {
-	setID := index.SetID(addr, blockSize, numSets)
+	return index.WithXORMasks(nil).FindVictim(ds, numSets, blockSize, addr)
+}
+
+// FindVictim selects a replacement in the configured set.
+func (s SetSelector) FindVictim(
+	ds *DirectoryState,
+	numSets int,
+	blockSize int,
+	addr uint64,
+) (int, int) {
+	setID := s.SetID(addr, blockSize, numSets)
 	set := &ds.Sets[setID]
 
 	for _, wayID := range set.LRUOrder {

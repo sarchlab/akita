@@ -33,9 +33,36 @@ directory selects `(line / 16) % NumSets`. Modulo requires a positive
 `LineStride` measured in global cache lines. Use 1 for ordinary modulo and
 match the router's slice count when it stripes one line at a time. A different
 stride can leave sets unreachable. Hash indexing takes no stride parameter.
+To select each output bit by parity, use one mask per output bit on
+the absolute line number, least significant bit first. For example, a
+pair of 128-byte lines can share a destination, while the first line
+bit and a tag bit select the low set bit.
+
+```go
+mapper := mem.AddressMapper{
+    Destinations: []messaging.RemotePort{"A", "B"},
+    InterleavingSize: 128, XORMasks: []uint64{2},
+}
+spec.NumSets = 4
+spec.Log2BlockSize = 7
+spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingXOR}
+spec.SetXORMasks = []uint64{1 | 8, 4}
+```
+
+The mapper applies its masks to the stripe number and the cache uses
+the line number. Omit `LineStride` when specifying `SetXORMasks`. Both
+mappings require a power-of-two count and unit size, and independent masks.
+Validate the combined routing and directory coverage separately.
+Both cache Specs expose the masks as the top-level `set_xor_masks` field.
+The `SetIndexing` record remains comparable. Use `spec.SetSelector()` for
+lookups, victim selection and hazards when XOR is enabled. Custom caches can
+bind a mask slice using `index.WithXORMasks(masks)` and must validate the
+resulting selector with `ValidateForGeometry` before use. Hash and modulo
+mappings reject nonempty masks.
+
 Configure upstream routing and tag-bank arbitration separately.
 The free directory helpers retain hash
-indexing; custom cache components can call the methods on `cache.SetIndexing`
+indexing. Custom cache components can call the methods on `cache.SetIndexing`
 to use the policy in their own Spec.
 
 ## Key Types
@@ -89,13 +116,14 @@ type MSHRState struct {
 | Function | Purpose |
 |---|---|
 | `DirectoryReset(ds, numSets, numWays, blockSize)` | Initialize an empty directory with default LRU ordering. |
-| `SetIndexing.SetID`, `Lookup`, `FindVictim`, `LineHazard` | Use the configured set mapping for directory operations. |
+| `SetIndexing.SetID`, `Lookup`, `FindVictim`, `LineHazard` | Use hash or modulo indexing for directory operations. |
 | `DirectoryLookup(ds, numSets, blockSize, pid, addr)` | Find the `(setID, wayID, found)` for a cache-line-aligned `pid+addr`. |
 | `DirectoryFindVictim(ds, numSets, blockSize, addr)` | Pick an eviction victim in LRU order, skipping locked ways and ways with `ReadCount > 0`. |
 | `DirectoryVisit(ds, setID, wayID)` | Move a way to the MRU position. |
 
 `DirectoryLookup` selects the set using the default hash (`DirectorySetID`).
-`SetIndexing.Lookup` uses the configured mapping. Both look for a valid block
+`SetIndexing.Lookup` supports hash and modulo. `SetSelector.Lookup` also
+supports XOR when bound to the mask slice. All three look for a valid block
 with the requested address and PID in the selected set.
 
 ## MSHR Operations
@@ -130,3 +158,17 @@ components arbitrate the same way.
   write-around, write-evict, and write-through policies.
 - `writeback` — a write-back cache built on the same directory and MSHR helpers.
 - `mem/mshr` — the underlying miss-status-handling-register primitives.
+
+## Non-temporal reads
+
+A `memprotocol.ReadReq` may carry a `NonTemporal` reuse hint. By default
+both cache types keep normal insertion and retention. A write-back cache
+forwards the fetcher's hint on its lower read. With
+`InsertNonTemporalAtLRU` enabled, it first uses a free way, then inserts
+the line ahead of resident lines in replacement order. A hit still
+promotes the line. The first request determines insertion for a shared fill.
+
+A write-through cache with `DiscardNonTemporalFills` enabled completes the
+fetch and bank access normally, then drops the copy if all requesters
+sharing the fill are non-temporal readers. Hits, fills shared with a
+temporal reader, and merged writes retain the line.

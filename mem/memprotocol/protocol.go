@@ -29,6 +29,9 @@ type ReadReq struct {
 	Address        uint64
 	AccessByteSize uint64
 	PID            vm.PID
+	// NonTemporal requests low reuse priority. Caches may ignore the hint.
+	// It does not change ordering, coherence, or the data returned.
+	NonTemporal bool
 }
 
 // WriteReq is a write request sent to a memory controller.
