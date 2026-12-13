@@ -938,3 +938,74 @@ func TestFastPipelineMatchesPipelineWithOneSlotBuffer(t *testing.T) {
 		}
 	}
 }
+
+// BenchmarkFastPipelineSwitch measures steady-state flit traffic through a
+// deep PCIe switch port, including both admission checks and output draining.
+func BenchmarkFastPipelineSwitch(b *testing.B) {
+	type flit [128]byte
+	for _, width := range []int{1, 16} {
+		b.Run(fmt.Sprintf("width=%d", width), func(b *testing.B) {
+			clock := &pipelineClock{}
+			p := MakeFastPipeline[flit](width, 140, testPipelineFreq, clock)
+			out := MakeBuffer[flit](width)
+			cycle := uint64(0)
+			step := func() {
+				clock.to(cycle)
+				p.DrainReady(&out)
+				for range width {
+					if p.CanPush() {
+						p.Push(flit{})
+					}
+				}
+				out.elements = out.elements[:0]
+				cycle++
+			}
+			for range 300 {
+				step()
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				step()
+			}
+		})
+	}
+}
+
+// A checkpoint taken after a head pop and a push on the same edge must
+// preserve the remaining input lanes, even after the entries window slides.
+func TestFastPipelineAdmissionAfterHeadPopAndRestore(t *testing.T) {
+	for _, stall := range []PipelineStall{
+		PipelineStallLaneIndependent, PipelineStallLastStageBlocking, PipelineStallGlobal,
+	} {
+		t.Run(string(stall), func(t *testing.T) {
+			p, clock := newStallPipeline(2, 3, stall)
+			for cycle := range 32 {
+				clock.to(uint64(cycle))
+				if cycle >= 3 {
+					got, ok := p.Pop()
+					require.True(t, ok)
+					require.Equal(t, cycle-3, got)
+				}
+				p.Push(cycle)
+			}
+
+			saved, err := json.Marshal(p)
+			require.NoError(t, err)
+			var restored FastPipeline[int]
+			require.NoError(t, json.Unmarshal(saved, &restored))
+			restored.BindClock(clock)
+			require.True(t, restored.CanPush())
+			restored.Push(100)
+			require.False(t, restored.CanPush())
+			require.Equal(t, [2]int{1, 0}, stagesOf(&restored)[100])
+			clock.to(34)
+			for _, want := range []int{29, 30, 31, 100} {
+				got, ok := restored.Pop()
+				require.True(t, ok)
+				require.Equal(t, want, got)
+				clock.now++
+			}
+			require.Zero(t, restored.Size())
+		})
+	}
+}

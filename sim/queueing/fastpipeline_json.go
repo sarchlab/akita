@@ -94,9 +94,25 @@ func (p *FastPipeline[T]) UnmarshalJSON(data []byte) error {
 	p.cycle = s.Cycle
 	p.paused = s.Paused
 	p.entries = s.Entries
+	p.storage = s.Entries
+	p.lanes = p.restoredLanes()
 	p.laneScratch = nil
 
 	return nil
+}
+
+func (p *FastPipeline[T]) restoredLanes() []laneAdmission {
+	if len(p.entries) == 0 {
+		return nil
+	}
+	lanes := make([]laneAdmission, p.width)
+	for i := range p.entries {
+		e := &p.entries[i]
+		lane := &lanes[e.Lane]
+		lane.count++
+		lane.pushed = lane.pushed || e.Progress == 0
+	}
+	return lanes
 }
 
 // validateRigidEntries checks what only a rigid pipeline guarantees. Its items

@@ -19,6 +19,12 @@ type fastPipelineEntry[T any] struct {
 	Item     T   `json:"item"`
 }
 
+// laneAdmission summarizes the resident entries in one lane.
+type laneAdmission struct {
+	count  int
+	pushed bool // an item in this lane is still at progress zero
+}
+
 // FastPipeline is a generic multi-lane, multi-stage pipeline that the consumer
 // pulls from. It reads time from an injected clock and does no per-cycle work:
 // items catch up lazily, at a cost proportional to the resident items however
@@ -71,6 +77,11 @@ type FastPipeline[T any] struct {
 	paused bool
 	// entries holds resident items, oldest pushed first.
 	entries []fastPipelineEntry[T]
+	// storage backs the sliding entries window. Head pops free the prefix
+	// for reuse when the window reaches the end of storage.
+	storage []fastPipelineEntry[T]
+	// lanes is derived from entries and rebuilt on restore.
+	lanes []laneAdmission
 	// laneScratch is per-call scratch sized to width. It is not simulation
 	// state and is excluded from checkpoints.
 	laneScratch []int
@@ -195,6 +206,12 @@ func (p *FastPipeline[T]) advance(elapsed uint64) {
 
 	p.cycle += elapsed
 	moved := p.moved(elapsed)
+	if moved == 0 {
+		return
+	}
+	for i := range p.lanes {
+		p.lanes[i].pushed = false
+	}
 	for i := range p.entries {
 		e := &p.entries[i]
 		e.Progress = p.progressAfter(e, moved)
@@ -258,7 +275,28 @@ func (p *FastPipeline[T]) Push(item T) {
 		panic("fast pipeline has no free input lane")
 	}
 
+	if len(p.entries) == cap(p.entries) {
+		p.makeRoom()
+	}
 	p.entries = append(p.entries, fastPipelineEntry[T]{Lane: lane, Item: item})
+	if p.lanes == nil {
+		p.lanes = make([]laneAdmission, p.width)
+	}
+	p.lanes[lane].count++
+	p.lanes[lane].pushed = true
+}
+
+// makeRoom reclaims space left by head pops. Grow if compacting alone
+// would leave less than half the array free, so a steady stream only
+// copies the resident items once per window of pushes.
+func (p *FastPipeline[T]) makeRoom() {
+	n := len(p.entries)
+	if len(p.storage) < 2*(n+1) {
+		p.storage = make([]fastPipelineEntry[T], 2*(n+1))
+	}
+	copy(p.storage, p.entries)
+	clear(p.storage[n:])
+	p.entries = p.storage[:n]
 }
 
 // admission returns the lowest lane with stage 0 free now, or -1, and whether
@@ -277,67 +315,33 @@ func (p *FastPipeline[T]) admission() (lane int, nextCycle bool) {
 // admissionAfter is admission for a pipeline with lanes, once elapsed more
 // cycles have counted.
 func (p *FastPipeline[T]) admissionAfter(elapsed uint64) (lane int, nextCycle bool) {
-	if p.stall == stallGlobal {
-		return p.rigidAdmissionAfter(elapsed)
-	}
-
-	counts := p.scratch()
-	for i := range p.entries {
-		counts[p.entries[i].Lane]++
-	}
-	// An item with no progress holds stage 0 for this cycle only, unless its
-	// lane is full.
-	if elapsed == 0 {
-		for i := range p.entries {
-			e := &p.entries[i]
-			if e.Progress == 0 && counts[e.Lane] < p.numStages {
-				counts[e.Lane] = p.numStages
-				nextCycle = true
-			}
-		}
-	}
-
-	for l, count := range counts {
-		if count < p.numStages {
-			return l, nextCycle
-		}
-	}
-
-	return -1, nextCycle
-}
-
-// rigidAdmissionAfter is admissionAfter for a rigid pipeline. A stalled
-// pipeline accepts nothing until a pop releases it. Otherwise every item has
-// left stage 0 unless it was pushed in this cycle, and a lane that is busy
-// with this cycle's push is free at the next edge unless the pipeline stalls
-// there.
-func (p *FastPipeline[T]) rigidAdmissionAfter(elapsed uint64) (lane int, nextCycle bool) {
 	if len(p.entries) == 0 {
 		return 0, false
 	}
 
-	moved := p.moved(elapsed)
-	oldest := p.entries[0].Progress + int(moved)
-	if oldest == p.numStages {
-		return -1, false
+	// A rigid pipeline cannot admit while stalled or at the next edge
+	// if its oldest item becomes ready there.
+	if p.stall == stallGlobal {
+		oldest := p.progressAfter(&p.entries[0], elapsed)
+		if oldest == p.numStages {
+			return -1, false
+		}
+		nextCycle = oldest+1 < p.numStages
 	}
 
-	busy := p.scratch()
-	if moved == 0 {
-		for i := range p.entries {
-			if e := &p.entries[i]; e.Progress == 0 {
-				busy[e.Lane] = 1
-			}
+	for i, lane := range p.lanes {
+		if lane.count == p.numStages {
+			continue
+		}
+		if elapsed != 0 || !lane.pushed {
+			return i, false
+		}
+		if p.stall != stallGlobal {
+			nextCycle = true
 		}
 	}
 
-	for l, b := range busy {
-		if b == 0 {
-			return l, false
-		}
-	}
-
-	return -1, oldest+1 < p.numStages
+	return -1, nextCycle
 }
 
 // oldestReady returns the entry index of the item that leaves next, once
@@ -349,8 +353,9 @@ func (p *FastPipeline[T]) oldestReady(elapsed uint64, ordered func(T, T) bool) (
 	if len(p.entries) == 0 {
 		return 0, false
 	}
-	if p.stall != stallLaneIndependent {
-		return 0, p.progressAfter(&p.entries[0], p.moved(elapsed)) == p.numStages
+	ready := p.progressAfter(&p.entries[0], elapsed) == p.numStages
+	if ready || p.width == 1 || p.stall != stallLaneIndependent {
+		return 0, ready
 	}
 
 	seen := p.scratch()
@@ -442,7 +447,13 @@ func (p *FastPipeline[T]) popReady(ordered func(T, T) bool) (T, bool) {
 	}
 
 	item, lane := p.entries[i].Item, p.entries[i].Lane
-	p.entries = slices.Delete(p.entries, i, i+1)
+	p.lanes[lane].count--
+	if i == 0 {
+		p.entries[0] = fastPipelineEntry[T]{}
+		p.entries = p.entries[1:]
+	} else {
+		p.entries = slices.Delete(p.entries, i, i+1)
+	}
 	for j := i; j < len(p.entries); j++ {
 		if e := &p.entries[j]; e.Lane == lane {
 			e.Progress = min(e.Progress, p.numStages-1)
@@ -500,7 +511,7 @@ func (p *FastPipeline[T]) NextReadyTime() (timing.VTimeInPicoSec, bool) {
 	}
 
 	elapsed := p.elapsed()
-	if p.stall != stallLaneIndependent {
+	if p.width == 1 || p.stall != stallLaneIndependent {
 		// Items leave in push order, so only the oldest one is worth coming
 		// back for. Once it is ready, nothing else can leave before a pop.
 		wait := p.numStages - p.progressAfter(&p.entries[0], p.moved(elapsed))
@@ -616,6 +627,8 @@ func (p *FastPipeline[T]) rigidStages(out []PipelineStage[T], moved uint64) {
 // Clear removes all items. The pipeline keeps its clock position and any pause.
 func (p *FastPipeline[T]) Clear() {
 	p.entries = nil
+	p.storage = nil
+	p.lanes = nil
 }
 
 // scratch returns zeroed per-lane scratch.
