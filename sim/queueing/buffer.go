@@ -77,7 +77,7 @@ func (b *Buffer[T]) PopAt(index int) (T, bool) {
 	}
 
 	var zero T
-	if index == 0 {
+	if index == 0 && len(b.elements) > 1 {
 		b.elements[0] = zero
 		b.elements = b.elements[1:]
 	} else {

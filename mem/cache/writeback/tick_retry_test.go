@@ -139,9 +139,16 @@ func TestDirectoryBlockedHeadTriesOncePerStep(t *testing.T) {
 	}
 
 	mw := comp.Middlewares.Pipeline
-	require.False(t, mw.runStage(mw.dirStage, spec.NumReqPerCycle))
+	require.False(t, mw.runDirectory(spec.NumReqPerCycle))
 
 	require.Equal(t, uint64(spec.NumReqPerCycle), s.DirStep, "every directory step still runs")
 	require.Len(t, rec.tags, spec.NumReqPerCycle, "each step tries the blocked head once")
 	require.Equal(t, 1, s.DirPostPipelineBuf.Size())
+}
+
+func TestEmptyDirectoryAdvancesFromCurrentStep(t *testing.T) {
+	c, _ := newRetryCache(t)
+	c.State.DirStep = 7
+	require.False(t, c.Middlewares.Pipeline.runDirectory(64))
+	require.Equal(t, uint64(71), c.State.DirStep)
 }
