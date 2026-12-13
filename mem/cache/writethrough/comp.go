@@ -47,6 +47,10 @@ type Spec struct {
 	// SetIndexing selects the directory set for each line. An omitted mapping uses the default hash.
 	SetIndexing cache.SetIndexing `json:"set_indexing"`
 
+	// DiscardNonTemporalFills drops the copy after a non-temporal
+	// read miss. A coalesced write or temporal reader keeps the fill.
+	DiscardNonTemporalFills bool `json:"discard_non_temporal_fills"`
+
 	// TagBanks limits the tag lookups that start per cycle, per tag bank. The
 	// zero value disables it.
 	TagBanks cache.TagBanks `json:"tag_banks"`
@@ -206,6 +210,7 @@ type transactionState struct {
 	// Read request fields (flattened from memprotocol.ReadReq)
 	HasRead            bool          `json:"has_read"`
 	ReadMeta           messaging.Msg `json:"read_meta"`
+	ReadNonTemporal    bool          `json:"read_non_temporal"`
 	ReadAddress        uint64        `json:"read_address"`
 	ReadAccessByteSize uint64        `json:"read_access_byte_size"`
 	ReadPID            vm.PID        `json:"read_pid"`

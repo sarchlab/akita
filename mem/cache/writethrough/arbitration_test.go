@@ -532,8 +532,18 @@ func TestInvalidArbitrationSettings(t *testing.T) {
 }
 
 func TestSliceLocalFillAndInvalidate(t *testing.T) {
+	for _, mapping := range []cache.SetMapping{cache.SetMappingModulo, cache.SetMappingXOR} {
+		t.Run(string(mapping), func(t *testing.T) { testSliceLocalFillAndInvalidate(t, mapping) })
+	}
+}
+
+func testSliceLocalFillAndInvalidate(t *testing.T, mapping cache.SetMapping) {
+	t.Helper()
 	spec := arbSpec(arbPolicies[0])
-	spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 4}
+	spec.SetIndexing = cache.SetIndexing{Mapping: mapping, LineStride: 4}
+	if mapping == cache.SetMappingXOR {
+		spec.SetIndexing = cache.SetIndexing{Mapping: mapping, XORMasks: []uint64{4 | 128, 8, 16, 32}}
+	}
 	require.NotEqual(t, cache.DirectorySetID(lineB, arbLine, spec.NumSets),
 		spec.SetIndexing.SetID(lineB, arbLine, spec.NumSets))
 	r := newArbRig(t, spec)
@@ -607,4 +617,8 @@ func TestRejectInvalidSetMapping(t *testing.T) {
 	spec := DefaultSpec()
 	spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingModulo}
 	require.ErrorContains(t, validateSpec(spec), "positive LineStride")
+
+	spec.NumSets = 3
+	spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingXOR, XORMasks: []uint64{1, 2}}
+	require.ErrorContains(t, validateSpec(spec), "power of two")
 }

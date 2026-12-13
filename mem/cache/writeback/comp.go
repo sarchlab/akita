@@ -55,6 +55,10 @@ type Spec struct {
 	// SetIndexing selects the directory set for each line. An omitted mapping uses the default hash.
 	SetIndexing cache.SetIndexing `json:"set_indexing"`
 
+	// InsertNonTemporalAtLRU inserts non-temporal read fills at the
+	// least-recently-used end. Subsequent hits still promote the line.
+	InsertNonTemporalAtLRU bool `json:"insert_non_temporal_at_lru"`
+
 	// TagBanks limits the tag lookups that start per cycle, per tag bank. The
 	// zero value disables it.
 	TagBanks cache.TagBanks `json:"tag_banks"`
@@ -351,6 +355,7 @@ type transactionState struct {
 	// Read request fields (flat, replaces memprotocol.ReadReq)
 	HasRead            bool          `json:"has_read"`
 	ReadMeta           messaging.Msg `json:"read_meta"`
+	ReadNonTemporal    bool          `json:"read_non_temporal"`
 	ReadAddress        uint64        `json:"read_address"`
 	ReadAccessByteSize uint64        `json:"read_access_byte_size"`
 	ReadPID            vm.PID        `json:"read_pid"`

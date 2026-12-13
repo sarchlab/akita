@@ -116,6 +116,15 @@ func (p *bottomParser) processDataReady(msg messaging.Msg) bool {
 	p.chargeFillDataMilestone(entryTransIdxs)
 
 	p.mergeMSHRData(next, entryTransIdxs, blockTag, data, dirtyMask)
+	if trans.ReadNonTemporal {
+		// A lower request may serve both temporal and non-temporal readers.
+		for _, idx := range entryTransIdxs {
+			if !next.Transactions[idx].ReadNonTemporal {
+				trans.ReadNonTemporal = false
+				break
+			}
+		}
+	}
 
 	// Set up trans for bank processing and push BEFORE any removals
 	trans.BankAction = bankActionWriteFetched

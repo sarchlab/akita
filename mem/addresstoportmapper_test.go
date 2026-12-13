@@ -49,3 +49,21 @@ func TestAddressMapperValidation(t *testing.T) {
 		require.Error(t, m.Validate(), "%+v", m)
 	}
 }
+
+func TestXORAddressRouting(t *testing.T) {
+	m := AddressMapper{Destinations: []messaging.RemotePort{"A", "B", "C", "D"},
+		InterleavingSize: 128, XORMasks: []uint64{1 | 4, 2 | 8}, RangeLow: 512, RangeHigh: 1024, Fallback: "E"}
+	require.NoError(t, m.Validate())
+	for a, want := range map[uint64]messaging.RemotePort{
+		511: "E", 512: "B", 639: "B", 640: "A", 768: "D", 896: "C", 1024: "E"} {
+		require.Equal(t, want, m.Find(a), "address %d", a)
+	}
+	for _, masks := range [][]uint64{{0, 1}, {1, 1}, {1}, {1, 2, 4}, {1, 1 << 57}} {
+		m.XORMasks = masks
+		require.Error(t, m.Validate())
+	}
+	require.Error(t, ValidateXORIndex([]uint64{3, 5, 6}, 8, 128))
+	require.Error(t, ValidateXORIndex([]uint64{1}, 3, 128))
+	require.Error(t, ValidateXORIndex([]uint64{1}, 2, 0))
+	require.Error(t, ValidateXORIndex([]uint64{1}, 2, 3))
+}

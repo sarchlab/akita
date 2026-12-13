@@ -140,6 +140,7 @@ func (wb *writeBufferStage) fetchFromBottom(
 	lowModulePort := wb.cache.findPort(trans.FetchAddress)
 	read := messaging.Msg{Payload: memprotocol.ReadReq{
 		PID:            trans.FetchPID,
+		NonTemporal:    trans.ReadNonTemporal,
 		Address:        trans.FetchAddress,
 		AccessByteSize: 1 << spec.Log2BlockSize},
 		ID:  wb.cache.comp.NewID(),

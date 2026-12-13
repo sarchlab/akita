@@ -33,6 +33,29 @@ directory selects `(line / 16) % NumSets`. Modulo requires a positive
 `LineStride` measured in global cache lines. Use 1 for ordinary modulo and
 match the router's slice count when it stripes one line at a time. A different
 stride can leave sets unreachable. Hash indexing takes no stride parameter.
+To select each output bit by parity, use one mask per output bit on
+the absolute line number, least significant bit first. For example, a
+pair of 128-byte lines can share a destination, while the first line
+bit and a tag bit select the low set bit.
+
+```go
+mapper := mem.AddressMapper{
+    Destinations: []messaging.RemotePort{"A", "B"},
+    InterleavingSize: 128, XORMasks: []uint64{2},
+}
+spec.NumSets = 4
+spec.Log2BlockSize = 7
+spec.SetIndexing = cache.SetIndexing{
+    Mapping: cache.SetMappingXOR, XORMasks: []uint64{1 | 8, 4},
+}
+```
+
+The mapper applies its masks to the stripe number and the cache uses
+the line number. Omit `LineStride` when specifying `XORMasks`. Both
+mappings require a power-of-two count and unit size, and independent masks.
+Validate the combined routing and directory coverage separately.
+Custom caches should call `SetIndexing.ValidateForGeometry` before lookup.
+
 Configure upstream routing and tag-bank arbitration separately.
 The free directory helpers retain hash
 indexing; custom cache components can call the methods on `cache.SetIndexing`
@@ -130,3 +153,17 @@ components arbitrate the same way.
   write-around, write-evict, and write-through policies.
 - `writeback` — a write-back cache built on the same directory and MSHR helpers.
 - `mem/mshr` — the underlying miss-status-handling-register primitives.
+
+## Non-temporal reads
+
+A `memprotocol.ReadReq` may carry a `NonTemporal` reuse hint. By default
+both cache types keep normal insertion and retention. A write-back cache
+forwards the fetcher's hint on its lower read. With
+`InsertNonTemporalAtLRU` enabled, it first uses a free way, then inserts
+the line ahead of resident lines in replacement order. A hit still
+promotes the line. The first request determines insertion for a shared fill.
+
+A write-through cache with `DiscardNonTemporalFills` enabled completes the
+fetch and bank access normally, then drops the copy if all requesters
+sharing the fill are non-temporal readers. Hits, fills shared with a
+temporal reader, and merged writes retain the line.

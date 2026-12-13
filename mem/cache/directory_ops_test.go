@@ -299,8 +299,19 @@ func TestDirectoryReset_Overwrite(t *testing.T) {
 // A contiguous 4 MiB working set must fit exactly in 16 line-striped slices
 // of 128 sets, 16 ways and 128-byte lines.
 func TestSliceLocalDirectoryCapacity(t *testing.T) {
+	for _, mapping := range []SetMapping{SetMappingModulo, SetMappingXOR} {
+		t.Run(string(mapping), func(t *testing.T) { testSliceLocalDirectoryCapacity(t, mapping) })
+	}
+}
+
+func testSliceLocalDirectoryCapacity(t *testing.T, mapping SetMapping) {
+	t.Helper()
 	const slices, sets, ways, block = 16, 128, 16, 128
-	index := SetIndexing{Mapping: SetMappingModulo, LineStride: slices}
+	index := SetIndexing{Mapping: mapping, LineStride: slices}
+	if mapping == SetMappingXOR {
+		index = SetIndexing{Mapping: mapping,
+			XORMasks: []uint64{16 | 2048, 32 | 4096, 64 | 8192, 128 | 16384, 256, 512, 1024}}
+	}
 	var directories [slices]DirectoryState
 	for i := range directories {
 		DirectoryReset(&directories[i], sets, ways, block)
@@ -327,6 +338,29 @@ func TestSliceLocalDirectoryCapacity(t *testing.T) {
 	t.Logf("all %d lines hit on the second pass", lines)
 }
 
+func TestXORSetIndexing(t *testing.T) {
+	index := SetIndexing{Mapping: SetMappingXOR, XORMasks: []uint64{1 | 4, 2 | 8}}
+	if err := index.ValidateForGeometry(4, 128); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []int{0, 1, 2, 3, 1, 0, 3, 2, 2, 3, 0, 1, 3, 2, 1, 0} {
+		if got := index.SetID(uint64(i*128+127), 128, 4); got != want {
+			t.Errorf("line %d: got set %d, want %d", i, got, want)
+		}
+	}
+	for _, bad := range []SetIndexing{
+		{Mapping: SetMappingXOR},
+		{Mapping: SetMappingXOR, XORMasks: []uint64{1}},
+		{Mapping: SetMappingXOR, XORMasks: []uint64{1, 2}, LineStride: 2},
+		{Mapping: SetMappingModulo, XORMasks: []uint64{1, 2}, LineStride: 2},
+		{Mapping: SetMappingXOR, XORMasks: []uint64{1, 1 << 60}},
+	} {
+		if bad.ValidateForGeometry(4, 128) == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}
+
 func TestSetIndexingMapping(t *testing.T) {
 	const addr, block, sets = 448, 64, 16
 	for _, tc := range []struct {
@@ -347,6 +381,7 @@ func TestSetIndexingMapping(t *testing.T) {
 	}
 	for _, bad := range []SetIndexing{
 		{Mapping: "typo"}, {LineStride: 4}, {Mapping: SetMappingHash, LineStride: 1}, {Mapping: SetMappingModulo},
+		{Mapping: SetMappingXOR},
 	} {
 		if bad.Validate() == nil {
 			t.Errorf("unexpectedly accepted %+v", bad)
