@@ -110,7 +110,9 @@ Both cache Specs select the directory set mapping independently of routing and
 tag-bank arbitration. With line-interleaved slices, the directory can index by
 the slice-local line number using modulo. Address mappers and cache
 directories can independently select bits of their absolute stripe or
-line number with XOR masks. Check coverage of their composition.
+line number with XOR masks. Each cache Spec holds `SetXORMasks` as a
+top-level scalar slice alongside the comparable `SetIndexing` record.
+Check coverage of the composed routing and set selection.
 Internal equations, derived lookup tables, and observations such as capacity
 from geometry remain allowed;
 DRAM timing equations and concrete Spec presets retain their existing meaning.

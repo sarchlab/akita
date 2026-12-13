@@ -1,6 +1,7 @@
 package writeback
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -861,10 +862,11 @@ func testSliceLocalFillAndInvalidate(t *testing.T, mapping cache.SetMapping) {
 	spec := arbSpec()
 	spec.SetIndexing = cache.SetIndexing{Mapping: mapping, LineStride: 4}
 	if mapping == cache.SetMappingXOR {
-		spec.SetIndexing = cache.SetIndexing{Mapping: mapping, XORMasks: []uint64{4 | 128, 8, 16, 32}}
+		spec.SetIndexing = cache.SetIndexing{Mapping: mapping}
+		spec.SetXORMasks = []uint64{4 | 128, 8, 16, 32}
 	}
 	require.NotEqual(t, cache.DirectorySetID(lineB, arbLine, spec.NumSets),
-		spec.SetIndexing.SetID(lineB, arbLine, spec.NumSets))
+		spec.SetSelector().SetID(lineB, arbLine, spec.NumSets))
 	r := newArbRig(t, spec)
 	r.prime(lineA, lineB)
 	r.invalidate(100, lineB)
@@ -877,7 +879,7 @@ func testSliceLocalFillAndInvalidate(t *testing.T, mapping cache.SetMapping) {
 		addr     uint64
 		resident bool
 	}{{lineA, true}, {lineB, false}} {
-		_, _, found := spec.SetIndexing.Lookup(ds, spec.NumSets, arbLine, 0, tc.addr)
+		_, _, found := spec.SetSelector().Lookup(ds, spec.NumSets, arbLine, 0, tc.addr)
 		require.Equal(t, tc.resident, found)
 	}
 }
@@ -930,6 +932,25 @@ func TestRejectInvalidSetMapping(t *testing.T) {
 	require.ErrorContains(t, validateSpec(spec), "positive LineStride")
 
 	spec.NumSets = 3
-	spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingXOR, XORMasks: []uint64{1, 2}}
+	spec.SetXORMasks = []uint64{1, 2}
+	spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 1}
+	require.ErrorContains(t, validateSpec(spec), "only XOR")
+	spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingXOR}
 	require.ErrorContains(t, validateSpec(spec), "power of two")
+}
+
+func TestSetMaskSpecRoundTrip(t *testing.T) {
+	spec := arbSpec()
+	spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingXOR}
+	spec.SetXORMasks = []uint64{4 | 128, 8, 16, 32}
+	raw, err := json.Marshal(spec)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"set_xor_masks":[132,8,16,32]`)
+	var restored Spec
+	require.NoError(t, json.Unmarshal(raw, &restored))
+	require.Equal(t, spec.SetIndexing, restored.SetIndexing)
+	require.Equal(t, spec.SetXORMasks, restored.SetXORMasks)
+	r := newArbRig(t, restored)
+	restored.SetXORMasks[0] = 0
+	require.Equal(t, uint64(132), r.comp.Spec.SetXORMasks[0])
 }

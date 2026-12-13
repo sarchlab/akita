@@ -45,20 +45,24 @@ mapper := mem.AddressMapper{
 }
 spec.NumSets = 4
 spec.Log2BlockSize = 7
-spec.SetIndexing = cache.SetIndexing{
-    Mapping: cache.SetMappingXOR, XORMasks: []uint64{1 | 8, 4},
-}
+spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingXOR}
+spec.SetXORMasks = []uint64{1 | 8, 4}
 ```
 
 The mapper applies its masks to the stripe number and the cache uses
-the line number. Omit `LineStride` when specifying `XORMasks`. Both
+the line number. Omit `LineStride` when specifying `SetXORMasks`. Both
 mappings require a power-of-two count and unit size, and independent masks.
 Validate the combined routing and directory coverage separately.
-Custom caches should call `SetIndexing.ValidateForGeometry` before lookup.
+Both cache Specs expose the masks as the top-level `set_xor_masks` field.
+The `SetIndexing` record remains comparable. Use `spec.SetSelector()` for
+lookups, victim selection and hazards when XOR is enabled. Custom caches can
+bind a mask slice using `index.WithXORMasks(masks)` and must validate the
+resulting selector with `ValidateForGeometry` before use. Hash and modulo
+mappings reject nonempty masks.
 
 Configure upstream routing and tag-bank arbitration separately.
 The free directory helpers retain hash
-indexing; custom cache components can call the methods on `cache.SetIndexing`
+indexing. Custom cache components can call the methods on `cache.SetIndexing`
 to use the policy in their own Spec.
 
 ## Key Types
@@ -112,13 +116,14 @@ type MSHRState struct {
 | Function | Purpose |
 |---|---|
 | `DirectoryReset(ds, numSets, numWays, blockSize)` | Initialize an empty directory with default LRU ordering. |
-| `SetIndexing.SetID`, `Lookup`, `FindVictim`, `LineHazard` | Use the configured set mapping for directory operations. |
+| `SetIndexing.SetID`, `Lookup`, `FindVictim`, `LineHazard` | Use hash or modulo indexing for directory operations. |
 | `DirectoryLookup(ds, numSets, blockSize, pid, addr)` | Find the `(setID, wayID, found)` for a cache-line-aligned `pid+addr`. |
 | `DirectoryFindVictim(ds, numSets, blockSize, addr)` | Pick an eviction victim in LRU order, skipping locked ways and ways with `ReadCount > 0`. |
 | `DirectoryVisit(ds, setID, wayID)` | Move a way to the MRU position. |
 
 `DirectoryLookup` selects the set using the default hash (`DirectorySetID`).
-`SetIndexing.Lookup` uses the configured mapping. Both look for a valid block
+`SetIndexing.Lookup` supports hash and modulo. `SetSelector.Lookup` also
+supports XOR when bound to the mask slice. All three look for a valid block
 with the requested address and PID in the selected set.
 
 ## MSHR Operations

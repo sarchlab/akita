@@ -82,7 +82,7 @@ func (ds *directoryStage) processMaintenanceLookup(t *transactionState) {
 	c := ds.cache.comp
 	s := &c.State
 	op := &s.Maintenance
-	op.VisitLine(&s.DirectoryState, c.Spec.SetIndexing, 1<<c.Spec.Log2BlockSize, t.LookupAddress,
+	op.VisitLine(&s.DirectoryState, c.Spec.SetSelector(), 1<<c.Spec.Log2BlockSize, t.LookupAddress,
 		func(block *cache.BlockState) {
 			if op.Command == memcontrolprotocol.CmdInvalidate {
 				maintenance.Invalidate(block)

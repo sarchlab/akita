@@ -24,26 +24,13 @@ type SetIndexing struct {
 	// for a router striping individual lines across N slices. A stride that
 	// disagrees with the routing can leave sets unreachable.
 	LineStride uint64 `json:"line_stride"`
-	// XORMasks selects bits of the global line number for each set bit.
-	XORMasks []uint64 `json:"xor_masks"`
-}
-
-// IsZero reports whether the caller left all indexing options unspecified.
-func (index SetIndexing) IsZero() bool {
-	return index.Mapping == "" && index.LineStride == 0 && len(index.XORMasks) == 0
 }
 
 // Validate checks the parameters of the selected mapping.
 func (index SetIndexing) Validate() error {
-	if index.Mapping != SetMappingXOR && len(index.XORMasks) > 0 {
-		return fmt.Errorf("only XOR set mapping uses XORMasks")
-	}
 	switch index.Mapping {
 	case SetMappingXOR:
-		if index.LineStride != 0 || len(index.XORMasks) == 0 {
-			return fmt.Errorf("XOR set mapping requires XORMasks and no LineStride")
-		}
-		return mem.ValidateXORIndex(index.XORMasks, 1<<len(index.XORMasks), 1)
+		return fmt.Errorf("XOR set mapping requires SetXORMasks")
 	case "", SetMappingHash:
 		if index.LineStride != 0 {
 			return fmt.Errorf("hash set mapping does not use LineStride")
@@ -58,28 +45,51 @@ func (index SetIndexing) Validate() error {
 	return nil
 }
 
-// ValidateForGeometry checks the mapping, set count, and available line bits.
-// Pass the block size in bytes.
-func (index SetIndexing) ValidateForGeometry(numSets int, blockSize uint64) error {
-	if err := index.Validate(); err != nil {
-		return err
-	}
-	if index.Mapping == SetMappingXOR {
-		return mem.ValidateXORIndex(index.XORMasks, numSets, blockSize)
-	}
-	return nil
-}
-
 // SetID returns the directory set for addr using a validated mapping.
 func (index SetIndexing) SetID(addr uint64, blockSize, numSets int) int {
-	switch index.Mapping {
+	return index.WithXORMasks(nil).SetID(addr, blockSize, numSets)
+}
+
+// SetSelector binds the comparable SetIndexing value to the optional XOR
+// masks in a cache Spec. It borrows the immutable masks without copying them.
+type SetSelector struct {
+	index SetIndexing
+	masks []uint64
+}
+
+// WithXORMasks binds the directory mapping to its Spec's SetXORMasks.
+// Hash and modulo mappings require an empty slice.
+func (index SetIndexing) WithXORMasks(masks []uint64) SetSelector {
+	return SetSelector{index: index, masks: masks}
+}
+
+// ValidateForGeometry checks the mapping against a set count and block size in bytes.
+func (s SetSelector) ValidateForGeometry(numSets int, blockSize uint64) error {
+	if s.index.Mapping == SetMappingXOR {
+		if s.index.LineStride != 0 || len(s.masks) == 0 {
+			return fmt.Errorf("XOR set mapping requires SetXORMasks and no LineStride")
+		}
+		return mem.ValidateXORIndex(s.masks, numSets, blockSize)
+	}
+	if len(s.masks) != 0 {
+		return fmt.Errorf("only XOR set mapping uses SetXORMasks")
+	}
+	return s.index.Validate()
+}
+
+// SetID returns the directory set for addr using a validated selector.
+func (s SetSelector) SetID(addr uint64, blockSize, numSets int) int {
+	switch s.index.Mapping {
 	case "", SetMappingHash:
 		return DirectorySetID(addr, blockSize, numSets)
 	case SetMappingXOR:
-		return int(mem.XORIndex(addr/uint64(blockSize), index.XORMasks))
+		if len(s.masks) == 0 {
+			panic("XOR set mapping requires SetXORMasks")
+		}
+		return int(mem.XORIndex(addr/uint64(blockSize), s.masks))
 	case SetMappingModulo:
-		return int(addr / uint64(blockSize) / index.LineStride % uint64(numSets))
+		return int(addr / uint64(blockSize) / s.index.LineStride % uint64(numSets))
 	default:
-		panic(fmt.Sprintf("unknown set mapping %q", index.Mapping))
+		panic(fmt.Sprintf("unknown set mapping %q", s.index.Mapping))
 	}
 }

@@ -128,7 +128,7 @@ func (s *State) Resume(dir *queueing.Buffer[int]) bool {
 // selects all address spaces, so more than one way can match the same tag.
 // In a set sweep, addr is the set index and every line of the range matches.
 func (s *State) VisitLine(
-	ds *cache.DirectoryState, index cache.SetIndexing, blockSize int, addr uint64, visit func(*cache.BlockState),
+	ds *cache.DirectoryState, index cache.SetSelector, blockSize int, addr uint64, visit func(*cache.BlockState),
 ) {
 	var setID int
 	if s.SweepSets {

@@ -458,11 +458,12 @@ best effort: if it decodes, it is used; otherwise loading reports an error.
 ## Cache directory set indexing
 
 Both caches support `cache.SetMappingModulo` with a positive `LineStride`
-and `cache.SetMappingXOR` with `XORMasks`. The default hash is unchanged.
+and `cache.SetMappingXOR` with top-level `SetXORMasks`. The default hash is unchanged.
 `mem.AddressMapper.XORMasks` optionally selects destinations by parity.
-The new slice makes `cache.SetIndexing` non-comparable. Use
-`slices.Equal` for the masks and compare the scalar fields separately.
-Custom caches should use `SetIndexing.ValidateForGeometry`.
+`cache.SetIndexing` keeps its two scalar fields and supports Go equality and
+map keys. Both cache Specs store the optional masks under `set_xor_masks`.
+Custom caches can bind the masks with `SetIndexing.WithXORMasks` and call
+`ValidateForGeometry` on the resulting selector before lookup.
 The optional `memprotocol.ReadReq.NonTemporal` reuse hint can enable
 LRU insertion on write-back caches and fill discard on write-through
 caches. Both policies default to off. See

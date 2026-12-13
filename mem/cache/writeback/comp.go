@@ -54,6 +54,8 @@ type Spec struct {
 
 	// SetIndexing selects the directory set for each line. An omitted mapping uses the default hash.
 	SetIndexing cache.SetIndexing `json:"set_indexing"`
+	// SetXORMasks selects absolute cache-line bits for each XOR set bit, least significant first.
+	SetXORMasks []uint64 `json:"set_xor_masks"`
 
 	// InsertNonTemporalAtLRU inserts non-temporal read fills at the
 	// least-recently-used end. Subsequent hits still promote the line.
@@ -120,6 +122,11 @@ type Spec struct {
 	// empty), "last-stage-blocking", or "global-stall". It has no effect when
 	// BankLatency is zero.
 	BankPipelineStall queueing.PipelineStall `json:"bank_pipeline_stall"`
+}
+
+// SetSelector binds the directory mapping to the masks in this Spec.
+func (s *Spec) SetSelector() cache.SetSelector {
+	return s.SetIndexing.WithXORMasks(s.SetXORMasks)
 }
 
 // ByteSize reports the capacity implied by the configured geometry.

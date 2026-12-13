@@ -150,13 +150,13 @@ func (ds *directoryStage) lineHazard(pid vm.PID, line uint64, write bool) bool {
 	c := ds.cache.comp
 	s, spec := &c.State, c.Spec
 	if !write || spec.SameLineWriteHitInterval == 0 {
-		return spec.SetIndexing.LineHazard(&s.DirectoryState, &s.MSHRState,
+		return spec.SetSelector().LineHazard(&s.DirectoryState, &s.MSHRState,
 			spec.NumSets, 1<<spec.Log2BlockSize, pid, line, write)
 	}
 	if _, ok := cache.MSHRQuery(&s.MSHRState, pid, line); ok {
 		return false
 	}
-	set, way, found := spec.SetIndexing.Lookup(&s.DirectoryState, spec.NumSets, 1<<spec.Log2BlockSize, pid, line)
+	set, way, found := spec.SetSelector().Lookup(&s.DirectoryState, spec.NumSets, 1<<spec.Log2BlockSize, pid, line)
 	return found && !ds.canWriteHit(set, way)
 }
 
@@ -281,7 +281,7 @@ func (ds *directoryStage) doRead(transIdx int, trans *transactionState) bool {
 		return ds.handleReadMSHRHit(transIdx, trans, mshrIdx)
 	}
 
-	setID, wayID, blockFound := spec.SetIndexing.Lookup(
+	setID, wayID, blockFound := spec.SetSelector().Lookup(
 		&next.DirectoryState,
 		spec.NumSets, 1<<spec.Log2BlockSize,
 		trans.ReadPID, cachelineID)
@@ -344,7 +344,7 @@ func (ds *directoryStage) handleReadMiss(transIdx int, trans *transactionState) 
 	}
 
 	blockSize := 1 << spec.Log2BlockSize
-	victimSetID, victimWayID := spec.SetIndexing.FindVictim(
+	victimSetID, victimWayID := spec.SetSelector().FindVictim(
 		&next.DirectoryState,
 		spec.NumSets, blockSize,
 		cacheLineID)
@@ -399,7 +399,7 @@ func (ds *directoryStage) doWrite(transIdx int, trans *transactionState) bool {
 		return ok
 	}
 
-	setID, wayID, blockFound := spec.SetIndexing.Lookup(
+	setID, wayID, blockFound := spec.SetSelector().Lookup(
 		&next.DirectoryState,
 		spec.NumSets, 1<<spec.Log2BlockSize,
 		trans.WritePID, cachelineID)
@@ -503,7 +503,7 @@ func (ds *directoryStage) writeFullLineMiss(transIdx int, trans *transactionStat
 	cachelineID, _ := getCacheLineID(trans.WriteAddress, spec.Log2BlockSize)
 
 	blockSize := 1 << spec.Log2BlockSize
-	victimSetID, victimWayID := spec.SetIndexing.FindVictim(
+	victimSetID, victimWayID := spec.SetSelector().FindVictim(
 		&next.DirectoryState,
 		spec.NumSets, blockSize,
 		cachelineID)
@@ -534,7 +534,7 @@ func (ds *directoryStage) writePartialLineMiss(transIdx int, trans *transactionS
 	}
 
 	blockSize := 1 << spec.Log2BlockSize
-	victimSetID, victimWayID := spec.SetIndexing.FindVictim(
+	victimSetID, victimWayID := spec.SetSelector().FindVictim(
 		&next.DirectoryState,
 		spec.NumSets, blockSize,
 		cachelineID)
