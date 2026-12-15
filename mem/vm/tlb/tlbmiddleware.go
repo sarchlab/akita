@@ -130,7 +130,11 @@ func (m *tlbMiddleware) extractFromPipeline() bool {
 	spec := m.comp.Spec
 	next := &m.comp.State
 
-	for i := 0; i < spec.NumReqPerCycle; i++ {
+	width := spec.LookupWidth
+	if width == 0 {
+		width = spec.NumReqPerCycle
+	}
+	for range width {
 		if next.BufferItems.Size() == 0 {
 			break
 		}
@@ -272,9 +276,18 @@ func (m *tlbMiddleware) lookup(item pipelineTLBReqState) bool {
 	_, found := mshrGetEntry(next.MSHREntries, request.PID, request.VAddr)
 	if found {
 		if spec.StallOnMSHRHit {
+			next.WaitingForFill = spec.ReplayLatency > 0
 			return false
 		}
 		return m.processTLBMSHRHit(item)
+	}
+
+	if next.WaitingForFill {
+		next.WaitingForFill = false
+		next.ReplayAt = m.comp.CurrentTime() + timing.VTimeInPicoSec(spec.ReplayLatency)*spec.Freq.Period()
+	}
+	if m.waitUntil(next.ReplayAt) {
+		return false
 	}
 
 	setID := vAddrToSetID(request.VAddr, spec)
@@ -318,7 +331,7 @@ func (m *tlbMiddleware) handleTranslationMiss(item pipelineTLBReqState) bool {
 	next := &m.comp.State
 	spec := m.comp.Spec
 
-	if mshrIsFull(next.MSHREntries, spec.NumMSHREntries) {
+	if mshrIsFull(next.MSHREntries, spec.NumMSHREntries) || m.waitUntil(next.NextMiss) {
 		return false
 	}
 
@@ -330,6 +343,17 @@ func (m *tlbMiddleware) handleTranslationMiss(item pipelineTLBReqState) bool {
 
 	fetched := m.fetchBottom(item)
 	if fetched {
+		if spec.MissIssueInterval > 0 {
+			next.NextMiss = m.comp.CurrentTime() + timing.VTimeInPicoSec(spec.MissIssueInterval)*spec.Freq.Period()
+		}
+		if spec.AllocateOnMiss {
+			r := item.Msg.Payload.(addrtransprotocol.Req)
+			set := &next.Sets[vAddrToSetID(r.VAddr, spec)]
+			// The MSHR recognizes repeats. An invalid tag records the
+			// reservation without exposing an untranslated physical address.
+			allocate(set, vm.Page{PID: r.PID, VAddr: r.VAddr})
+		}
+
 		m.comp.TaskTracker().AddTag(tasks.Tag{
 			TaskID: item.RecvTaskID,
 			What:   "miss",
@@ -338,6 +362,23 @@ func (m *tlbMiddleware) handleTranslationMiss(item pipelineTLBReqState) bool {
 		return true
 	}
 	return false
+}
+
+func (m *tlbMiddleware) waitUntil(due timing.VTimeInPicoSec) bool {
+	if due == 0 || m.comp.CurrentTime() >= due {
+		return false
+	}
+	m.comp.TickAt(due)
+	return true
+}
+
+func allocate(set *setState, page vm.Page) {
+	way, ok := setEvict(set)
+	if !ok {
+		panic("failed to evict")
+	}
+	setUpdate(set, way, page)
+	setVisit(set, way)
 }
 
 func vAddrToSetID(vAddr uint64, spec Spec) (setID int) {
@@ -472,15 +513,14 @@ func (m *tlbMiddleware) parseBottom() bool {
 	// A fault response is forwarded to the requests but not filled: the
 	// requests translate again once the fault is serviced.
 	if !content.Fault {
-		setID := vAddrToSetID(page.VAddr, spec)
-		wayID, ok := setEvict(&next.Sets[setID])
-
-		if !ok {
-			panic("failed to evict")
+		set := &next.Sets[vAddrToSetID(page.VAddr, spec)]
+		if !spec.AllocateOnMiss {
+			allocate(set, page)
+		} else if way, _, found := setLookup(set, page.PID, page.VAddr); found {
+			// No second visit. Intervening hits and younger allocations
+			// have already established the replacement order.
+			setUpdate(set, way, page)
 		}
-
-		setUpdate(&next.Sets[setID], wayID, page)
-		setVisit(&next.Sets[setID], wayID)
 	}
 
 	next.HasRespondingMSHR = true

@@ -1430,7 +1430,16 @@ migration is deferred until after the Akita v5 release and is not part of this P
   Set `spec.StallOnMSHRHit = true` (JSON `stall_on_mshr_hit`) to retry it
   at the head of the queue until that translation returns. Later lookups
   wait behind it. Distinct pages can still miss concurrently, up to
-  `NumMSHREntries`.
+  `NumMSHREntries`. With stalls enabled, pipeline lanes now preserve
+  admission order under backpressure.
+- Optional TLB timing settings default to zero or false. `LookupWidth`
+  (`lookup_width`) sets a narrower lookup stage, up to `NumReqPerCycle`.
+  Zero retains the full width. `MissIssueInterval` (`miss_issue_interval`)
+  specifies cycles between downstream sends. `ReplayLatency`
+  (`replay_latency`) adds cycles before a stalled lookup retries and
+  requires `StallOnMSHRHit`. `AllocateOnMiss` (`allocate_on_miss`) reserves
+  the LRU way at miss issue. A displaced reservation returns its response
+  without replacing the newer entry.
 
 Old checkpoints must be rebuilt after these Spec and topology changes. Default
 geometry and widths are preserved, but queue sizing and NoC forwarding can

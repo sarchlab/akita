@@ -223,6 +223,7 @@ func (m *ctrlMiddleware) handleReset(msg messaging.Msg) bool {
 	// misses, the cached translations, and any staged pipeline work. End their
 	// open tracing tasks first so the dropped work leaves none unended.
 	m.endInflightTasks()
+	state.NextMiss, state.ReplayAt, state.WaitingForFill = 0, 0, false
 	state.MSHREntries = nil
 	state.HasRespondingMSHR = false
 	state.RespondingMSHRData = mshrEntryState{}

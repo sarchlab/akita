@@ -28,6 +28,17 @@ type Spec struct {
 	// head of the lookup queue until the outstanding translation returns.
 	// By default it joins the outstanding miss and frees the queue slot.
 	StallOnMSHRHit bool `json:"stall_on_mshr_hit"`
+	// LookupWidth limits lookups after the input pipeline. Zero uses
+	// NumReqPerCycle, which continues to size the pipeline and its queue.
+	LookupWidth int `json:"lookup_width"`
+	// MissIssueInterval is the minimum spacing in cycles between successful
+	// downstream requests. Zero keeps the full downstream issue width.
+	MissIssueInterval int `json:"miss_issue_interval"`
+	// ReplayLatency delays a stalled lookup after its pending miss returns.
+	ReplayLatency int `json:"replay_latency"`
+	// AllocateOnMiss updates the replacement order on issue instead of fill.
+	// A way replaced again before its response returns loses the fill.
+	AllocateOnMiss bool `json:"allocate_on_miss"`
 }
 
 // pageSize returns the size of a page, 2^Log2PageSize bytes.
@@ -67,6 +78,9 @@ const (
 
 // state contains mutable runtime data for the TLB.
 type state struct {
+	NextMiss           timing.VTimeInPicoSec                      `json:"next_miss"`
+	WaitingForFill     bool                                       `json:"waiting_for_fill"`
+	ReplayAt           timing.VTimeInPicoSec                      `json:"replay_at"`
 	TLBState           string                                     `json:"tlb_state"`
 	PendingDrainRsp    bool                                       `json:"pending_drain_rsp"`
 	CurrentCmdID       uint64                                     `json:"current_cmd_id"`

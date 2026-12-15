@@ -60,12 +60,17 @@ func tickCycle(engine timing.Engine, c *Comp) bool {
 }
 
 func newSleepRig(t *testing.T, latency, topOutgoing int) *sleepRig {
+	return configuredSleepRig(t, latency, topOutgoing, func(*Spec) {})
+}
+
+func configuredSleepRig(t *testing.T, latency, topOutgoing int, configure func(*Spec)) *sleepRig {
 	t.Helper()
 
 	sim := akitasim.MakeBuilder().WithTaskTracking().Build()
 	spec := DefaultSpec()
 	spec.Latency = latency
 	spec.NumReqPerCycle = 2
+	configure(&spec)
 	spec.Bottom.Destinations = []messaging.RemotePort{"Walker"}
 	comp := modeling.MakeBuilder[*Comp](spec).WithSimulation(sim).Build("TLB")
 	port := func(in, out int) messaging.Port {

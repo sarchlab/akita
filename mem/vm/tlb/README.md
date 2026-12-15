@@ -16,22 +16,42 @@ flow through a fixed-latency pipeline before lookup:
    requests move per tick. A latency of zero bypasses the pipeline. The TLB
    sleeps while requests only travel and ticks again when one is ready.
 2. **Lookup** — On exit from the pipeline the request is looked up in the set
-   selected by `vAddr / 2^Log2PageSize % NumSets`.
+   selected by `vAddr / 2^Log2PageSize % NumSets`. The lookup stage normally
+   accepts `NumReqPerCycle` requests each tick. Set `LookupWidth` to a smaller
+   positive number to narrow that stage while retaining the input bandwidth
+   and buffer capacity.
    - **Hit** (entry present and `Valid`): a `addrtransprotocol.Rsp` carrying the
      `vm.Page` is sent back on `Top`, and the matched way is marked
      most-recently-used.
    - **MSHR hit** occurs when a miss for this `(PID, VAddr)` is outstanding.
      By default the lookup joins that miss. With `StallOnMSHRHit` enabled,
      it waits at the head of the queue and retries when the translation
-     returns. Lookups behind it wait too. A successful fill allows the
+     returns. Lookups behind it wait in admission order across all lanes.
+     `ReplayLatency` adds cycles between that response and the retry.
+     Independent fills can still complete. A successful fill allows the
      waiting lookup to hit. A fault leaves it to retry as a miss.
    - **Miss**: an MSHR entry is allocated and a `addrtransprotocol.Req` is forwarded
      on the `Bottom` port to the translation provider resolved by
-     the Spec routing value.
-3. **Fill / respond** — Responses returning on `Bottom` evict an LRU way, install
+     the Spec routing value. A positive `MissIssueInterval` spaces successful
+     downstream sends by at least that many cycles. Hits can still proceed
+     before the next miss reaches the head.
+3. **Fill / respond** — By default, responses on `Bottom` evict an LRU way, install
    the page, and replay every request queued in the matching MSHR entry back to
    `Top`. A fault response (`addrtransprotocol.Rsp.Fault`) is forwarded to the
    queued requests but not filled.
+
+With `AllocateOnMiss`, each successful miss issue replaces the LRU way
+with an invalid tag and marks it most recently used. The response makes
+the matching tag valid without updating its replacement order a second
+time. A fault leaves the tag invalid. If a younger allocation has displaced
+the tag, the original requests still receive their responses and the newer
+allocation remains intact. A pending lookup held by `StallOnMSHRHit` can
+then miss again.
+
+All four extra parameters default to zero or false. Timing values are
+nonnegative integers, and a nonzero `ReplayLatency` requires
+`StallOnMSHRHit`. Checkpoints retain the active replay, issue deadlines and
+reservations. Reset clears them.
 
 Replacement order within each set is tracked by `lruset.Set`; in-flight misses
 are tracked by the shared `mshr` package.
