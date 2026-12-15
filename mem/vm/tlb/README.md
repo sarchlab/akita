@@ -48,10 +48,16 @@ the tag, the original requests still receive their responses and the newer
 allocation remains intact. A pending lookup held by `StallOnMSHRHit` can
 then miss again.
 
-All four extra parameters default to zero or false. Timing values are
+All five optional controls default to zero or false. `LookupWidth` limits
+lookups per cycle independently of pipeline admission. Zero uses
+`NumReqPerCycle`. Timing values are
 nonnegative integers, and a nonzero `ReplayLatency` requires
 `StallOnMSHRHit`. Checkpoints retain the active replay, issue deadlines and
-reservations. Reset clears them.
+reservations. Reset clears them. Issue and replay deadlines use absolute
+simulation time, which continues to advance during a pause. A stalled
+lookup may retry as soon as its translation is installed and its replay
+deadline is reached. The original response may still be waiting to be
+delivered. A faulted reservation remains invalid until replacement.
 
 Replacement order within each set is tracked by `lruset.Set`; in-flight misses
 are tracked by the shared `mshr` package.

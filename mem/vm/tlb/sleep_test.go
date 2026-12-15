@@ -60,6 +60,7 @@ func tickCycle(engine timing.Engine, c *Comp) bool {
 }
 
 func newSleepRig(t *testing.T, latency, topOutgoing int) *sleepRig {
+	t.Helper()
 	return configuredSleepRig(t, latency, topOutgoing, func(*Spec) {})
 }
 
