@@ -16,6 +16,7 @@ func DefaultSpec() Spec {
 		NumWays:        32,
 		Log2PageSize:   12,
 		NumMSHREntries: 4,
+		StallOnMSHRHit: false,
 		Latency:        4,
 	}
 }

@@ -271,6 +271,9 @@ func (m *tlbMiddleware) lookup(item pipelineTLBReqState) bool {
 
 	_, found := mshrGetEntry(next.MSHREntries, request.PID, request.VAddr)
 	if found {
+		if spec.StallOnMSHRHit {
+			return false
+		}
 		return m.processTLBMSHRHit(item)
 	}
 

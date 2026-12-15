@@ -23,6 +23,11 @@ type Spec struct {
 	NumReqPerCycle int         `json:"num_req_per_cycle"`
 	NumMSHREntries int         `json:"num_mshr_entries"`
 	Latency        int         `json:"latency"`
+
+	// StallOnMSHRHit keeps a lookup for the same PID and page at the
+	// head of the lookup queue until the outstanding translation returns.
+	// By default it joins the outstanding miss and frees the queue slot.
+	StallOnMSHRHit bool `json:"stall_on_mshr_hit"`
 }
 
 // pageSize returns the size of a page, 2^Log2PageSize bytes.

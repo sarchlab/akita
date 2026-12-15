@@ -1426,6 +1426,11 @@ migration is deferred until after the Akita v5 release and is not part of this P
 - Writeback `NumBanks` must be positive; zero or negative values are no longer
   treated as one bank.
 - TLB output queue capacity continues to equal `NumReqPerCycle` (default four).
+  A second lookup for the same PID and page normally joins a pending miss.
+  Set `spec.StallOnMSHRHit = true` (JSON `stall_on_mshr_hit`) to retry it
+  at the head of the queue until that translation returns. Later lookups
+  wait behind it. Distinct pages can still miss concurrently, up to
+  `NumMSHREntries`.
 
 Old checkpoints must be rebuilt after these Spec and topology changes. Default
 geometry and widths are preserved, but queue sizing and NoC forwarding can

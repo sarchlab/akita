@@ -20,8 +20,11 @@ flow through a fixed-latency pipeline before lookup:
    - **Hit** (entry present and `Valid`): a `addrtransprotocol.Rsp` carrying the
      `vm.Page` is sent back on `Top`, and the matched way is marked
      most-recently-used.
-   - **MSHR hit**: an outstanding miss already covers this `(PID, VAddr)`, so the
-     request is attached to the existing MSHR entry.
+   - **MSHR hit** occurs when a miss for this `(PID, VAddr)` is outstanding.
+     By default the lookup joins that miss. With `StallOnMSHRHit` enabled,
+     it waits at the head of the queue and retries when the translation
+     returns. Lookups behind it wait too. A successful fill allows the
+     waiting lookup to hit. A fault leaves it to retry as a miss.
    - **Miss**: an MSHR entry is allocated and a `addrtransprotocol.Req` is forwarded
      on the `Bottom` port to the translation provider resolved by
      the Spec routing value.
@@ -54,6 +57,7 @@ spec := tlb.DefaultSpec()
 spec.NumSets = 64
 spec.NumWays = 4
 spec.NumMSHREntries = 8
+spec.StallOnMSHRHit = true // Wait for a pending page before serving later lookups.
 spec.Bottom.Destinations = []messaging.RemotePort{"MMU.Top"}
 
 t := modeling.MakeBuilder[*tlb.Comp](spec).
